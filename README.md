@@ -82,6 +82,16 @@ plugin_manager install_bundle target=git+https://github.com/OWNER/dsh-knowledge-
 | [docs/DETAIL.md](docs/DETAIL.md) | 插件功能细节与实现说明 |
 | [skill/](skill/) | 给 Agent 用的写作 Skill：装进 DSH 后可直接让它按规范产出文档 |
 
+## 装上写作 Skill
+
+仓库里的 `skill/knowledge-is-power-markdown/` 是一个 DSH Skill，装好后 Agent 就能按本插件的规范产出文档。把整个目录复制到技能根目录之一：
+
+```bash
+cp -R skill/knowledge-is-power-markdown ~/.dsh/skills/
+```
+
+（也可放到项目的 `.dsh/skills/`、`.agents/skills/`，或 `~/.agents/skills/`。）复制后在会话里就能看到 `knowledge-is-power-markdown`。
+
 ## 开发
 
 `client.js` 是**构建产物**，已提交，安装时直接使用。修改源码后需要重新构建：
