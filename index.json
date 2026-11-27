@@ -34,10 +34,10 @@
         "en": "Browse Markdown documents from a local folder or a GitHub repository, with a chapter outline, custom tutorial tags, and HTML / Markdown / RAW views.",
         "zh": "关联本地目录或 GitHub 仓库，按章节目录浏览其中的 Markdown 文档，支持教程标签与 HTML / Markdown / RAW 三种阅读方式。"
       },
-      "author": "learn-pi",
-      "homepage": "https://github.com/OWNER/dsh-knowledge-is-power",
+      "author": "Yuhan-Wg",
+      "homepage": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
       "repository": {
-        "url": "https://github.com/OWNER/dsh-knowledge-is-power"
+        "url": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power"
       },
       "metadata": {
         "category": "knowledge",
@@ -50,7 +50,7 @@
           "publishTimestamp": 1764288000,
           "source": {
             "type": "git",
-            "url": "https://github.com/OWNER/dsh-knowledge-is-power",
+            "url": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
             "commit": "0000000000000000000000000000000000000000"
           },
           "engines": {

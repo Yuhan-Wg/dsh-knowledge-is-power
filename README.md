@@ -37,13 +37,13 @@
 DSH 的 **插件 → Discover** 支持添加插件索引。添加本仓库的索引地址：
 
 ```
-https://raw.githubusercontent.com/OWNER/dsh-knowledge-is-power/main/index.json
+https://raw.githubusercontent.com/Yuhan-Wg/dsh-knowledge-is-power/main/index.json
 ```
 
 或直接用 Git 形式（索引文件在仓库根目录）：
 
 ```
-git+https://github.com/OWNER/dsh-knowledge-is-power.git
+git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git
 ```
 
 添加后即可在 Discover 里搜索「知识力量 / Knowledge」，点安装。
@@ -53,7 +53,7 @@ git+https://github.com/OWNER/dsh-knowledge-is-power.git
 让 Agent 执行：
 
 ```
-plugin_manager install_bundle target=git+https://github.com/OWNER/dsh-knowledge-is-power.git
+plugin_manager install_bundle target=git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git
 ```
 
 或在 **插件 → 添加插件** 里填入上面的安装地址。
