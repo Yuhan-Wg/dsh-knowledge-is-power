@@ -51,7 +51,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
-            "commit": "0000000000000000000000000000000000000000"
+            "commit": "5ef27bbe8c1dc75c8e9f04c3945bcbb5d09b55db"
           },
           "engines": {
             "dsh": ">=0.2.0"
