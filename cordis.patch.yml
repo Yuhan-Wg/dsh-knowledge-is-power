@@ -1,0 +1,13 @@
+- insert:
+    - id: knowledge-power
+      name: 'dsh-knowledge-is-power'
+      config:
+        mode: local
+        pollSeconds: 30
+        local:
+          name: ''
+          path: ''
+        public:
+          url: ''
+        private:
+          url: ''

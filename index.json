@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Knowledge is Power",
+    "zh": "知识力量"
+  },
+  "description": {
+    "en": "Plugins that turn Markdown collections into browsable knowledge bases inside DeepSeek Harness.",
+    "zh": "把 Markdown 文档集变成 DSH 内可浏览知识库的插件。"
+  },
+  "metadata": {
+    "categories": {
+      "knowledge": {
+        "title": { "en": "Knowledge", "zh": "知识管理" }
+      }
+    },
+    "labels": {
+      "markdown": {
+        "title": { "en": "Markdown", "zh": "Markdown" }
+      },
+      "reader": {
+        "title": { "en": "Reader", "zh": "阅读器" }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-knowledge-is-power",
+      "title": {
+        "en": "Knowledge is Power",
+        "zh": "知识力量"
+      },
+      "description": {
+        "en": "Browse Markdown documents from a local folder or a GitHub repository, with a chapter outline, custom tutorial tags, and HTML / Markdown / RAW views.",
+        "zh": "关联本地目录或 GitHub 仓库，按章节目录浏览其中的 Markdown 文档，支持教程标签与 HTML / Markdown / RAW 三种阅读方式。"
+      },
+      "author": "learn-pi",
+      "homepage": "https://github.com/OWNER/dsh-knowledge-is-power",
+      "repository": {
+        "url": "https://github.com/OWNER/dsh-knowledge-is-power"
+      },
+      "metadata": {
+        "category": "knowledge",
+        "keywords": ["markdown", "knowledge-base", "documentation", "tutorial"],
+        "labels": ["markdown", "reader"]
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1764288000,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/OWNER/dsh-knowledge-is-power",
+            "commit": "0000000000000000000000000000000000000000"
+          },
+          "engines": {
+            "dsh": ">=0.2.0"
+          }
+        }
+      ]
+    }
+  ]
+}

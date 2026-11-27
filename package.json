@@ -1,0 +1,43 @@
+{
+  "name": "dsh-knowledge-is-power",
+  "version": "1.0.0",
+  "description": "A DSH plugin that turns Markdown documents into a browsable, tutorial-style knowledge base: local folders or GitHub repos, custom tags, and a three-mode reader.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "markdown",
+    "knowledge-base",
+    "documentation",
+    "deepseek-harness"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.0"
+  },
+  "scripts": {
+    "build": "python3 build.py"
+  }
+}

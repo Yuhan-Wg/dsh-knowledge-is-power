@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Knowledge power",
+    "description": "Adds a Knowledge power entry to the sidebar: link local directories or GitHub repositories, rescan their Markdown files on a fixed interval, and read each one rendered or as source.",
+    "detail": "docs/DETAIL.md"
+  }
+}
