@@ -769,10 +769,30 @@ window.__ModuleLoader__.load({
 				init.headers["content-type"] = "application/json";
 				init.body = JSON.stringify(opts.body);
 			}
+			if (opts.signal) init.signal = opts.signal;
 			const res = await fetch(API + path, init);
 			const body = await res.json().catch(() => ({}));
 			if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
 			return body;
+		}
+
+		/** Copy text even where the async clipboard API is unavailable. */
+		async function writeClipboard(text) {
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				await navigator.clipboard.writeText(text);
+				return;
+			}
+			const area = document.createElement("textarea");
+			area.value = text;
+			area.setAttribute("readonly", "readonly");
+			area.style.position = "fixed";
+			area.style.left = "-9999px";
+			area.style.top = "0";
+			document.body.appendChild(area);
+			area.select();
+			const ok = document.execCommand && document.execCommand("copy");
+			area.remove();
+			if (!ok) throw new Error("copy failed");
 		}
 
 		/* ---------------------------------------------------------------
@@ -949,10 +969,19 @@ window.__ModuleLoader__.load({
 			const [cfg, setCfg] = useState({
 				mode: "local",
 				local: { name: "", path: "" },
-				repo: { url: "" },
+				repo: { url: "", auth: "token" },
 				refresh: { interval: 30 },
 			});
 			const [keyInfo, setKeyInfo] = useState(null);
+			const [tokenInfo, setTokenInfo] = useState({ configured: false, hint: "" });
+			const [tokenDraft, setTokenDraft] = useState("");
+			const [tokenFocused, setTokenFocused] = useState(false);
+			const tokenDraftRef = useRef("");
+			const savedTokenRef = useRef("");
+			const savePromiseRef = useRef(null);
+			const [tokenBusy, setTokenBusy] = useState(false);
+			const [tokenMsg, setTokenMsg] = useState(null);
+			const [helpOpen, setHelpOpen] = useState(false);
 			const [checking, setChecking] = useState(false);
 			const [checkResult, setCheckResult] = useState(null);
 			const [copied, setCopied] = useState(false);
@@ -972,10 +1001,11 @@ window.__ModuleLoader__.load({
 						setCfg({
 							mode: next.mode || "local",
 							local: next.local || { name: "", path: "" },
-							repo: next.repo || { url: "" },
+							repo: next.repo || { url: "", auth: "token" },
 							refresh: next.refresh || { interval: 30 },
 						});
 						setKeyInfo(next.key || null);
+						setTokenInfo(next.token || { configured: false, hint: "" });
 					} catch (e) {
 						if (alive) setMsg({ kind: "error", text: t("loadFailed") + (e && e.message ? e.message : e) });
 					} finally {
@@ -1002,6 +1032,9 @@ window.__ModuleLoader__.load({
 							refresh: out.refresh || next.refresh,
 						});
 						setKeyInfo(out.key || keyInfo);
+						if (out.token) setTokenInfo(out.token);
+						// A credential or repository change invalidates the last probe.
+						setCheckResult(null);
 						// The panel keeps its open document and scroll in module scope;
 						// a source change makes those meaningless, so it is told to reset.
 						view.sourceChanged = true;
@@ -1015,6 +1048,48 @@ window.__ModuleLoader__.load({
 					}
 				},
 				[keyInfo, t]
+			);
+
+			/** Store a pasted token; the Host validates it before writing it down. */
+			const saveToken = async (valueArg) => {
+				const value = String(valueArg === undefined ? tokenDraftRef.current : valueArg).trim();
+				if (!value) return true;
+				if (value === savedTokenRef.current) return true;
+				if (savePromiseRef.current) return savePromiseRef.current;
+				const run = (async () => {
+					setTokenBusy(true);
+					setTokenMsg({ kind: "notice", text: t("tokenSaving") });
+					setMsg(null);
+					try {
+						const out = await api("/token", { method: "POST", body: { token: value } });
+						setTokenInfo(out.token || { configured: true, hint: out.hint || "" });
+						savedTokenRef.current = value;
+						setCheckResult(null);
+						setTokenMsg(null);
+						return true;
+					} catch (e) {
+						setTokenMsg({ kind: "error", text: e && e.message ? e.message : String(e) });
+						return false;
+					} finally {
+						setTokenBusy(false);
+					}
+				})();
+				savePromiseRef.current = run;
+				try {
+					return await run;
+				} finally {
+					savePromiseRef.current = null;
+				}
+			};
+
+			// Leaving the field or the settings page stores whatever was pasted,
+			// so there is no separate save button to miss.
+			useEffect(
+				() => () => {
+					const draft = tokenDraftRef.current.trim();
+					if (draft) void saveToken(draft);
+				},
+				[]
 			);
 
 			/** Copy the public half; the key itself is never printed on the page. */
@@ -1043,6 +1118,10 @@ window.__ModuleLoader__.load({
 
 			/** Ask the Host to probe gh/git and the repository's read/write reach. */
 			const runCheck = async () => {
+				if (tokenDraftRef.current.trim() && tokenDraftRef.current.trim() !== savedTokenRef.current) {
+					const saved = await saveToken(tokenDraftRef.current);
+					if (!saved) return;
+				}
 				setChecking(true);
 				setCheckResult(null);
 				try {
@@ -1097,7 +1176,11 @@ window.__ModuleLoader__.load({
 			const checkSummary = (result, tr) => {
 				const readOk = Boolean(result.read && result.read.ok);
 				const writeOk = Boolean(result.write && result.write.ok);
-				const tone = !readOk ? "blocked" : writeOk ? "good" : "readonly";
+				const auth = result.auth || {};
+				const apiOk = result.api ? result.api.ok : null;
+				const prOk = result.pr ? result.pr.ok : null;
+				const allOk = readOk && writeOk && apiOk !== false && prOk !== false;
+				const tone = !readOk ? "blocked" : allOk ? "good" : "warn";
 				const line = (label, value, text) =>
 					h(
 						"div",
@@ -1107,30 +1190,81 @@ window.__ModuleLoader__.load({
 						text ? h("span", { className: "kb-check-text" }, text) : null
 					);
 				const flag = (ok) => (ok === true ? "✓" : ok === false ? "✗" : "·");
+				const authFlag = auth.mode === "token" ? flag(auth.ok) : readOk ? "✓" : "·";
+				const authText = [
+					auth.mode === "token" ? tr("authToken") : tr("authDeployKey"),
+					auth.configured && auth.hint ? " · " + auth.hint : "",
+					auth.login ? " · @" + auth.login : "",
+					auth.note ? " · " + auth.note : "",
+				].join("");
 				return h(
 					"div",
 					{ className: "kb-check", "data-tone": tone },
+					line(tr("checkAuth"), authFlag, authText),
 					line(
 						tr("checkGit"),
 						flag(result.git && result.git.installed),
 						result.git && result.git.installed ? result.git.version : tr("notInstalled")
 					),
-					line(
-						tr("checkGh"),
-						flag(result.gh && result.gh.installed),
-						result.gh && result.gh.installed
-							? result.gh.version + (result.gh.authed ? " · " + (result.gh.user || tr("loggedIn")) : " · " + tr("notLoggedIn"))
-							: tr("notInstalled")
-					),
+					auth.mode === "deploy-key"
+						? line(
+								tr("checkGh"),
+								flag(result.gh && result.gh.installed),
+								result.gh && result.gh.installed
+									? result.gh.version +
+											(result.gh.authed
+												? " · " + (result.gh.user || tr("loggedIn"))
+												: " · " + tr("notLoggedIn"))
+									: tr("notInstalled")
+						  )
+						: null,
+					result.api ? line(tr("checkApi"), flag(result.api.ok), result.api.message || "") : null,
+					result.pr ? line(tr("checkPr"), flag(result.pr.ok), result.pr.message || "") : null,
 					line(tr("checkRead"), flag(result.read && result.read.ok), (result.read && result.read.message) || ""),
 					line(tr("checkWrite"), flag(result.write && result.write.ok), (result.write && result.write.message) || "")
 				);
 			};
 
+			// Long enough to fill the field at any normal font size; the caret and
+			// scroll position do not matter while the field is not focused.
+			const tokenMask = tokenInfo.configured ? "•".repeat(48) : "";
+			const tokenValue = tokenDraft || (tokenFocused ? "" : tokenMask);
+
 			const mode = cfg.mode;
 			const isRepo = mode === "repo";
 			const target = repoFromUrl(cfg.repo.url);
 			const key = keyInfo || {};
+
+			/** Probe lives next to the credential, not at the bottom of the page. */
+			const authMode = cfg.repo.auth || "token";
+			// Read-only mode has nothing to write, so a readable remote is a pass.
+			const checkPassed = Boolean(
+				checkResult &&
+					checkResult.read &&
+					checkResult.read.ok &&
+					(authMode === "none" ||
+						(checkResult.write &&
+							checkResult.write.ok &&
+							(checkResult.api ? checkResult.api.ok !== false : true) &&
+							(checkResult.pr ? checkResult.pr.ok !== false : true)))
+			);
+			const checkRow = isRepo
+				? row(
+						t("checkHeading"),
+						checkPassed ? null : h("span", { className: "kb-check-warn" }, t("checkNotRun")),
+						h(
+							"button",
+							{
+								type: "button",
+								className: "kb-btn",
+								disabled: checking,
+								onClick: () => void runCheck(),
+							},
+							checking ? t("checking") : t("checkRun")
+						),
+						checkResult ? checkSummary(checkResult, t) : null
+				  )
+				: null;
 
 			return h(
 				"div",
@@ -1225,16 +1359,100 @@ window.__ModuleLoader__.load({
 									className: "kb-input kb-repo",
 									placeholder: "https://github.com/owner/repo",
 									value: cfg.repo.url,
-									onChange: (e) => setCfg({ ...cfg, repo: { url: e.target.value } }),
+									onChange: (e) => setCfg({ ...cfg, repo: { ...cfg.repo, url: e.target.value } }),
 									onBlur: () => void persist(cfg),
 								}),
 								cfg.repo.url.trim() && !target ? t("repoInvalid") : null
 						  )
 						: null,
 
+					// One credential for git and the REST API (token), or the
+					// generated key plus gh for the API (deploy-key).
+					isRepo
+						? row(
+								t("authHeading"),
+								(cfg.repo.auth || "token") === "deploy-key"
+									? t("authDescDeployKey")
+									: (cfg.repo.auth || "token") === "none"
+									? t("authDescNone")
+									: t("authDescToken"),
+								h(
+									"select",
+									{
+										className: "kb-input kb-select kb-auth",
+										value: cfg.repo.auth || "token",
+										disabled: Boolean(busy),
+										onChange: (e) => {
+											const next = { ...cfg, repo: { ...cfg.repo, auth: e.target.value } };
+											setCfg(next);
+											void persist(next);
+										},
+									},
+									[
+										["token", t("authToken")],
+										["deploy-key", t("authDeployKey")],
+										["none", t("authNone")],
+									].map((pair) => h("option", { key: pair[0], value: pair[0] }, pair[1]))
+								),
+								(cfg.repo.auth || "token") === "none"
+									? h("div", { className: "kb-readonly" }, t("authNoneNote"))
+									: null
+						  )
+						: null,
+
+					isRepo && (cfg.repo.auth || "token") === "token"
+						? row(
+								t("tokenHeading"),
+								null,
+								h(
+									"div",
+									{ className: "kb-row-control" },
+									h("input", {
+										id: "kb-token-input",
+										name: "dsh-doc-vault-token",
+										className: "kb-input kb-token-input",
+										type: "password",
+										autoComplete: "new-password",
+										spellCheck: false,
+										"aria-label": t("tokenHeading"),
+										"aria-describedby": "kb-token-status",
+										placeholder: tokenInfo.configured ? t("tokenReplaceShort") : t("tokenPlaceholder"),
+										value: tokenValue,
+										disabled: Boolean(busy) || tokenBusy,
+										onFocus: () => setTokenFocused(true),
+										onChange: (e) => {
+											tokenDraftRef.current = e.target.value;
+											setTokenDraft(e.target.value);
+										},
+										onBlur: () => {
+											setTokenFocused(false);
+											if (tokenDraftRef.current.trim()) void saveToken(tokenDraftRef.current);
+										},
+										onKeyDown: (e) => {
+											if (e.key === "Enter") void saveToken(tokenDraftRef.current);
+										},
+									})
+								),
+								tokenMsg
+									? h(
+											"div",
+											{
+												className: "kb-token-status",
+												id: "kb-token-status",
+												role: "status",
+												"aria-live": "polite",
+											},
+											h("div", { className: "kb-token-msg", "data-kind": tokenMsg.kind }, tokenMsg.text)
+									  )
+									: null
+						  )
+						: null,
+
+					(cfg.repo.auth || "token") === "token" ? checkRow : null,
+
 					// The key is generated on first use and shown only as a
 					// fingerprint: it is meant to be pasted into GitHub, not read.
-					isRepo
+					isRepo && (cfg.repo.auth || "token") === "deploy-key"
 						? row(
 								t("deployKeyHeading"),
 								null,
@@ -1256,29 +1474,75 @@ window.__ModuleLoader__.load({
 										},
 										copied ? t("copied") : t("copyKey")
 									)
-								),
-								t("deployKeyHint")
+								)
 						  )
 						: null,
 
-					isRepo
-						? row(
-								t("checkHeading"),
-								null,
-								h(
-									"button",
-									{
-										type: "button",
-										className: "kb-btn",
-										disabled: checking,
-										onClick: () => void runCheck(),
-									},
-									checking ? t("checking") : t("checkRun")
-								),
-								checkResult ? checkSummary(checkResult, t) : null
-						  )
-						: null
+					(cfg.repo.auth || "token") === "deploy-key" ? checkRow : null
 				),
+
+				isRepo && (cfg.repo.auth || "token") !== "none"
+					? h(
+							"div",
+							{ className: "kb-help" },
+							h(
+								"button",
+								{
+									type: "button",
+									className: "kb-help-toggle",
+									"aria-expanded": helpOpen ? "true" : "false",
+									onClick: () => setHelpOpen(!helpOpen),
+								},
+								helpOpen
+									? t("tokenHelpHide")
+									: (cfg.repo.auth || "token") === "deploy-key"
+									? t("deployHelpToggle")
+									: t("tokenHelpToggle")
+							),
+							helpOpen
+								? (cfg.repo.auth || "token") === "deploy-key"
+									? h(
+											"div",
+											{ className: "kb-help-body" },
+											h("p", { className: "kb-help-intro" }, t("deployKeyIntro")),
+											h("p", { className: "kb-help-note" }, t("deployKeyHint"))
+									  )
+									: h(
+											"div",
+											{ className: "kb-help-body" },
+											h("p", { className: "kb-help-intro" }, t("tokenHelpIntro")),
+											h(
+												"ol",
+												{ className: "kb-help-list" },
+												[
+													t("tokenHelpStep1"),
+													target
+														? t("tokenHelpStep2Repo").replace(
+																"{repo}",
+																target.owner + "/" + target.repo
+														  )
+														: t("tokenHelpStep2NoRepo"),
+													t("tokenHelpStep3"),
+													t("tokenHelpStep4"),
+													t("tokenHelpStep5"),
+												].map((text, index) => h("li", { key: index }, text))
+											),
+											h("p", { className: "kb-help-note" }, t("tokenHelpClassic")),
+											h("p", { className: "kb-help-note" }, t("tokenHelpClear")),
+											h(
+												"a",
+												{
+													className: "kb-inline-link",
+													href: "https://github.com/settings/personal-access-tokens/new",
+													target: "_blank",
+													rel: "noopener noreferrer",
+												},
+												t("tokenHelpOpen")
+											)
+									  )
+								: null
+					  )
+					: null,
 
 				msg ? h("div", { className: "kb-msg", "data-kind": msg.kind }, msg.text) : null
 			);
@@ -1292,6 +1556,63 @@ window.__ModuleLoader__.load({
 
 		const view = { dir: "", file: "", scrollTop: 0, mode: "html" };
 
+		const LAST_FILE_KEY = "doc-vault:last-file";
+		const ASSISTANT_KEY = "doc-vault:assistant";
+
+		function readStoredAssistant() {
+			try {
+				const raw = localStorage.getItem(ASSISTANT_KEY);
+				if (!raw) return null;
+				const value = JSON.parse(raw);
+				if (value && typeof value.provider === "string" && typeof value.model === "string") {
+					return { provider: value.provider, model: value.model };
+				}
+			} catch (e) {
+				/* storage unavailable or malformed */
+			}
+			return null;
+		}
+
+		function saveStoredAssistant(value) {
+			try {
+				if (value && value.provider && value.model) {
+					localStorage.setItem(ASSISTANT_KEY, JSON.stringify({ provider: value.provider, model: value.model }));
+				} else {
+					localStorage.removeItem(ASSISTANT_KEY);
+				}
+			} catch (e) {
+				/* private mode or a full store: the in-memory selection still works */
+			}
+		}
+
+		function readLastFile() {
+			try {
+				return localStorage.getItem(LAST_FILE_KEY) || "";
+			} catch (e) {
+				return "";
+			}
+		}
+
+		function rememberLastFile(path) {
+			try {
+				if (path) localStorage.setItem(LAST_FILE_KEY, path);
+			} catch (e) {
+				/* storage unavailable */
+			}
+		}
+
+		function forgetLastFile() {
+			try {
+				localStorage.removeItem(LAST_FILE_KEY);
+			} catch (e) {
+				/* storage unavailable */
+			}
+		}
+
+		function assistantKey(value) {
+			return value && value.provider && value.model ? value.provider + "|" + value.model : "";
+		}
+
 		/* ---------------------------------------------------------------
 		   Directory picker — Finder-style columns, one per level
 		   --------------------------------------------------------------- */
@@ -1301,7 +1622,7 @@ window.__ModuleLoader__.load({
 		}
 
 		function DirectoryPicker(props) {
-			const { startPath, focusPath, onPickFile, onClose, t } = props;
+			const { startPath, focusPath, onPickFile, onClose, t, onNewDocument, onRefresh, refreshing } = props;
 
 			const [levels, setLevels] = useState([]);
 			const [busy, setBusy] = useState(false);
@@ -1324,6 +1645,16 @@ window.__ModuleLoader__.load({
 					setBusy(false);
 				}
 			}, []);
+
+			const refreshDirectory = async () => {
+				setBusy(true);
+				try {
+					if (onRefresh) await onRefresh();
+					await loadLevel(0, levels.length ? levels[0].path : startPath || "");
+				} finally {
+					setBusy(false);
+				}
+			};
 
 			/** Everything before the last slash. */
 			const dirOf = (p) => {
@@ -1480,13 +1811,26 @@ window.__ModuleLoader__.load({
 							"button",
 							{
 								type: "button",
-								className: "kb-icon-btn",
-								title: t("rescan"),
-								disabled: busy,
-								onClick: () => void loadLevel(0, levels.length ? levels[0].path : startPath || ""),
+								className: "kb-icon-btn kb-refresh-btn",
+								title: t("refreshAll"),
+								disabled: busy || refreshing,
+								onClick: () => void refreshDirectory(),
 							},
-							"⟳"
+							h("span", { className: busy || refreshing ? "kb-spin-glyph" : "" }, "⟳")
 						),
+						onNewDocument
+							? h(
+									"button",
+									{
+										type: "button",
+										className: "kb-newdoc-plus-btn",
+										title: t("newDocument"),
+										"aria-label": t("newDocument"),
+										onClick: onNewDocument,
+									},
+									"+"
+							  )
+							: null,
 						h("button", { type: "button", className: "kb-btn", onClick: onClose }, t("cancel"))
 					),
 					error ? h("div", { className: "kb-pick-error" }, error) : null,
@@ -1498,6 +1842,815 @@ window.__ModuleLoader__.load({
 							: h("div", { className: "kb-col" }, h("div", { className: "kb-pick-empty" }, t("loading")))
 					),
 				)
+			);
+		}
+
+		/* ---------------------------------------------------------------
+		   AI dialogs
+		   --------------------------------------------------------------- */
+
+		function KbDialog(props) {
+			const { title, glyph, onClose, children, footer, className, t, closeDisabled } = props;
+			useEffect(() => {
+				const onKey = (event) => {
+					if (event.key === "Escape" && !closeDisabled) onClose();
+				};
+				window.addEventListener("keydown", onKey);
+				return () => window.removeEventListener("keydown", onKey);
+			}, [onClose, closeDisabled]);
+			return h(
+				"div",
+				{
+					className: "kb-scrim",
+					onMouseDown: (event) => {
+						if (!closeDisabled && event.target === event.currentTarget) onClose();
+					},
+				},
+				h(
+					"div",
+					{
+						className: "kb-modal kb-modal-narrow " + (className || ""),
+						role: "dialog",
+						"aria-modal": "true",
+						"aria-label": title,
+					},
+					h(
+						"div",
+						{ className: "kb-modal-head" },
+						h("span", { className: "kb-modal-glyph" }, glyph || "✦"),
+						h("span", { className: "kb-modal-title" }, title),
+						h("span", { className: "kb-grow" }),
+						h(
+							"button",
+							{
+								type: "button",
+								className: "kb-icon-btn",
+								title: closeDisabled ? t("reviseCommitting") : t("close"),
+								disabled: Boolean(closeDisabled),
+								onClick: onClose,
+							},
+							"✕"
+						)
+					),
+					children,
+					footer ? h("div", { className: "kb-modal-foot" }, footer) : null
+				)
+			);
+		}
+
+		function ExplainDialog(props) {
+			const { text, section, docTitle, context, t, onClose, assistant, assistantLabel } = props;
+			const [answer, setAnswer] = useState("");
+			const [error, setError] = useState("");
+			const [status, setStatus] = useState("loading");
+			const [copied, setCopied] = useState(false);
+			const [attempt, setAttempt] = useState(0);
+			const answerRef = useRef("");
+			const copyTimer = useRef(0);
+			const bodyRef = useRef(null);
+
+			useEffect(() => {
+				answerRef.current = "";
+				setAnswer("");
+				setError("");
+				setStatus("loading");
+				let alive = true;
+				let raf = 0;
+				let sawDone = false;
+				const controller = new AbortController();
+				const flush = () => {
+					raf = 0;
+					if (alive) setAnswer(answerRef.current);
+				};
+				const schedule = () => {
+					if (!raf) raf = requestAnimationFrame(flush);
+				};
+				const consume = (payload) => {
+					if (!payload) return;
+					if (typeof payload.delta === "string") {
+						answerRef.current += payload.delta;
+						schedule();
+					} else if (payload.error) {
+						throw new Error(payload.error);
+					}
+				};
+				(async () => {
+					try {
+						const res = await fetch(API + "/explain", {
+							method: "POST",
+							credentials: "same-origin",
+							headers: {
+								accept: "text/event-stream",
+								"content-type": "application/json",
+								"x-mdb-write": "1",
+							},
+							body: JSON.stringify({
+								text,
+								section,
+								docTitle,
+								context,
+								provider: assistant ? assistant.provider : "",
+								model: assistant ? assistant.model : "",
+							}),
+							signal: controller.signal,
+						});
+						if (!res.ok) {
+							const body = await res.json().catch(() => ({}));
+							throw new Error(body.error || "HTTP " + res.status);
+						}
+						if (!res.body) throw new Error("当前浏览器不支持流式读取");
+						const reader = res.body.getReader();
+						const decoder = new TextDecoder();
+						let buffer = "";
+						let done = false;
+						while (!done) {
+							const part = await reader.read();
+							if (part.done) break;
+							buffer += decoder.decode(part.value, { stream: true });
+							let cut = buffer.indexOf("\n\n");
+							while (cut >= 0) {
+								const frame = buffer.slice(0, cut);
+								buffer = buffer.slice(cut + 2);
+								for (const line of frame.split("\n")) {
+									if (!line.startsWith("data:")) continue;
+									const raw = line.slice(5).trim();
+									if (!raw) continue;
+									let payload;
+									try {
+										payload = JSON.parse(raw);
+									} catch (e) {
+										continue;
+									}
+									if (payload.done) {
+										done = true;
+										sawDone = true;
+										break;
+									}
+									consume(payload);
+								}
+								if (done) break;
+								cut = buffer.indexOf("\n\n");
+							}
+						}
+						buffer += decoder.decode();
+						if (!done && buffer.trim()) {
+							for (const line of buffer.split("\n")) {
+								if (!line.startsWith("data:")) continue;
+								const raw = line.slice(5).trim();
+								if (!raw) continue;
+								let payload;
+								try {
+									payload = JSON.parse(raw);
+								} catch (e) {
+									continue;
+								}
+								if (payload.done) {
+									sawDone = true;
+									break;
+								}
+								consume(payload);
+							}
+						}
+						if (alive) {
+							setAnswer(answerRef.current);
+							if (!sawDone && !controller.signal.aborted) {
+								setError(t("explainInterrupted"));
+								setStatus("error");
+							} else {
+								setStatus("done");
+							}
+						}
+					} catch (e) {
+						if (alive && !controller.signal.aborted) {
+							setError(e && e.message ? e.message : String(e));
+							setStatus("error");
+						}
+					}
+				})();
+				return () => {
+					alive = false;
+					controller.abort();
+					if (raf) cancelAnimationFrame(raf);
+					if (copyTimer.current) clearTimeout(copyTimer.current);
+				};
+			}, [text, section, docTitle, context, attempt, assistant && assistant.provider, assistant && assistant.model]);
+
+			useEffect(() => {
+				const el = bodyRef.current;
+				if (!el) return;
+				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+				if (nearBottom) el.scrollTop = el.scrollHeight;
+			}, [answer, status]);
+
+			const html = useMemo(() => {
+				try {
+					return PiMD.render(answer, { prefix: "kb-explain" });
+				} catch (e) {
+					return "";
+				}
+			}, [answer]);
+
+			const copy = async () => {
+				if (!answer) return;
+				try {
+					await writeClipboard(answer);
+					setCopied(true);
+					if (copyTimer.current) clearTimeout(copyTimer.current);
+					copyTimer.current = setTimeout(() => setCopied(false), 1600);
+				} catch (e) {
+					/* the button simply stays uncopied */
+				}
+			};
+
+			const empty = status === "done" && !answer.trim();
+			const canRetry = status === "error" || empty;
+			const body = [
+				answer
+					? h("div", {
+							key: "answer",
+							ref: bodyRef,
+							className: "kb-explain-body",
+							dangerouslySetInnerHTML: { __html: html },
+					  })
+					: null,
+				error ? h("div", { key: "error", className: "kb-banner" }, error) : null,
+				!answer && !error && !empty
+					? h(
+							"div",
+							{ key: "loading", className: "kb-loading" },
+							h("span", { className: "kb-spinner" }),
+							t("explainLoading")
+					  )
+					: null,
+				empty ? h("div", { key: "empty", className: "kb-revise-empty" }, t("explainEmpty")) : null,
+			];
+
+			const footer = [h("span", { key: "grow", className: "kb-grow" })];
+			if (assistant) {
+				footer.push(
+					h(
+						"span",
+						{
+							key: "model",
+							className: "kb-model-current",
+							title: assistant.provider + " / " + assistant.model,
+						},
+						t("model") + " " + (assistantLabel || assistant.model)
+					)
+				);
+			}
+			if (canRetry) {
+				footer.push(
+					h(
+						"button",
+						{ key: "retry", type: "button", className: "kb-btn", onClick: () => setAttempt((n) => n + 1) },
+						t("retry")
+					)
+				);
+			}
+			footer.push(
+				h(
+					"button",
+					{
+						key: "copy",
+						type: "button",
+						className: "kb-btn",
+						disabled: !answer,
+						onClick: () => void copy(),
+					},
+					copied ? t("explainCopied") : t("explainCopy")
+				),
+				h(
+					"button",
+					{
+						key: "close",
+						type: "button",
+						className: "kb-btn kb-btn-primary",
+						onClick: onClose,
+					},
+					t("close")
+				)
+			);
+
+			return h(
+				KbDialog,
+				{ title: t("explainTitle"), glyph: "✦", t, onClose, footer },
+				h(
+					"div",
+					{ className: "kb-explain" },
+					h("blockquote", { className: "kb-explain-quote" }, text),
+					body
+				)
+			);
+		}
+
+		function DiffView(props) {
+			const { diff, truncated, t } = props;
+			if (!diff) return h("div", { className: "kb-revise-empty" }, t("reviseNoDiff"));
+			return h(
+				"div",
+				{ className: "kb-diff", role: "region", "aria-label": t("revisePreview") },
+				diff.split("\n").map((line, index) => {
+					let kind = "ctx";
+					if (line.startsWith("@@")) kind = "hunk";
+					else if (
+						line.startsWith("+++") ||
+						line.startsWith("---") ||
+						line.startsWith("diff --git") ||
+						line.startsWith("index ")
+					)
+						kind = "meta";
+					else if (line.startsWith("+")) kind = "add";
+					else if (line.startsWith("-")) kind = "del";
+					return h(
+						"div",
+						{ key: index, className: "kb-diff-line", "data-kind": kind },
+						line || " "
+					);
+				}),
+				truncated ? h("div", { className: "kb-diff-more" }, "…") : null
+			);
+		}
+
+		function ReviseDialog(props) {
+			const {
+				doc,
+				t,
+				onClose,
+				onCommitted,
+				assistant,
+				modelCatalog,
+				onAssistantChange,
+				assistantLabel,
+				selection,
+				initialInstruction,
+			} = props;
+			const [instruction, setInstruction] = useState(initialInstruction || "");
+			const [phase, setPhase] = useState("input");
+			const [proposal, setProposal] = useState(null);
+			const [result, setResult] = useState(null);
+			const [error, setError] = useState("");
+			const abortRef = useRef(null);
+			const aliveRef = useRef(true);
+
+			useEffect(() => {
+				aliveRef.current = true;
+				return () => {
+					aliveRef.current = false;
+					if (abortRef.current) abortRef.current.abort();
+				};
+			}, []);
+
+			const requestClose = () => {
+				if (phase === "committing") return;
+				if (abortRef.current) abortRef.current.abort();
+				onClose();
+			};
+
+			const generate = async () => {
+				const request = instruction.trim();
+				if (!request || phase === "generating") return;
+				setPhase("generating");
+				setError("");
+				setProposal(null);
+				const controller = new AbortController();
+				abortRef.current = controller;
+				try {
+					const body = await api("/revise", {
+						method: "POST",
+						body: {
+							path: doc.path,
+							instruction: request,
+							selection: selection || "",
+							provider: assistant ? assistant.provider : "",
+							model: assistant ? assistant.model : "",
+						},
+					});
+					if (!aliveRef.current) return;
+					setProposal(body);
+					setPhase("preview");
+				} catch (e) {
+					if (!controller.signal.aborted && aliveRef.current) {
+						setError(e && e.message ? e.message : String(e));
+						setPhase("error");
+					}
+				}
+			};
+
+			const commit = async () => {
+				if (!proposal || phase === "committing") return;
+				setPhase("committing");
+				setError("");
+				const controller = new AbortController();
+				abortRef.current = controller;
+				try {
+					const body = await api("/revise/commit", {
+						method: "POST",
+						body: { token: proposal.token },
+					});
+					if (!aliveRef.current) return;
+					setResult(body);
+					setPhase("done");
+					if (onCommitted) onCommitted(body);
+				} catch (e) {
+					if (!controller.signal.aborted && aliveRef.current) {
+						setError(e && e.message ? e.message : String(e));
+						setPhase("preview");
+					}
+				}
+			};
+
+			const plan = proposal && proposal.plan ? proposal.plan : null;
+			const planText = plan
+				? plan.kind === "repo"
+					? t("revisePlanRepo").replace("{base}", plan.base || "main")
+					: t("revisePlanLocal")
+				: "";
+			const stats = proposal
+				? h(
+						"div",
+						{ className: "kb-revise-stats" },
+						h("span", { className: "kb-revise-add" }, "+" + proposal.added),
+						h("span", { className: "kb-revise-del" }, "−" + proposal.removed)
+				  )
+				: null;
+			// A revision is only reviewable when the whole diff is visible. If git
+			// could not produce one, or it was cut off, commit must stay disabled.
+			const diffUsable = Boolean(
+				proposal && proposal.diff && !proposal.diffError && !proposal.diffTruncated
+			);
+
+			let body = null;
+			if (phase === "done" && result) {
+				const lines = [];
+				if (result.committed) {
+					lines.push({ kind: "ok", text: t("reviseCommitted") + (result.commit ? " " + String(result.commit).slice(0, 7) : "") });
+				} else {
+					lines.push({ kind: "warn", text: t("reviseUpdated") + "（" + t("reviseNotCommitted") + "）" });
+				}
+				if (result.branch) lines.push({ kind: "ctx", text: t("reviseBranch") + " " + result.branch });
+				if (result.pushed) {
+					lines.push({ kind: "ok", text: t("revisePushed") + (result.pushedVia ? " (" + result.pushedVia + ")" : "") });
+				} else if (result.committed) {
+					lines.push({
+						kind: "warn",
+						text: t("revisePushPending") + (result.merge && result.merge.reason ? "：" + result.merge.reason : ""),
+					});
+				}
+				if (result.pushed && result.merge) {
+					lines.push({
+						kind: result.merge.merged ? "ok" : "warn",
+						text: t("reviseMerge") + " " + (result.merge.merged ? t("reviseMerged") : (result.merge.reason || t("reviseNotMerged"))),
+					});
+				} else if (!result.committed && result.merge && result.merge.reason) {
+					lines.push({ kind: "warn", text: result.merge.reason });
+				}
+				if (result.indexNote) lines.push({ kind: "ctx", text: result.indexNote });
+				body = h(
+					"div",
+					{ className: "kb-revise-result" },
+					lines.map((line, index) => h("div", { key: index, "data-kind": line.kind }, line.text)),
+					result.merge && result.merge.pr
+						? h(
+								"a",
+								{
+									className: "kb-revise-link",
+									href: result.merge.pr,
+									target: "_blank",
+									rel: "noreferrer",
+								},
+								result.merge.pr
+						  )
+						: null
+				);
+			} else if (phase === "preview" || phase === "committing") {
+				body = h(
+					"div",
+					{ className: "kb-revise-preview" },
+					h("div", { className: "kb-revise-plan" }, planText),
+					stats,
+					error ? h("div", { className: "kb-banner" }, error) : null,
+					proposal && proposal.diffError
+						? h("div", { className: "kb-revise-warning" }, t("reviseDiffError") + proposal.diffError)
+						: null,
+					proposal && !proposal.diff && !proposal.diffError
+						? h("div", { className: "kb-revise-warning" }, t("reviseDiffMissing"))
+						: null,
+					proposal && proposal.diffTruncated
+						? h("div", { className: "kb-revise-warning" }, t("reviseDiffTruncated"))
+						: null,
+					h(DiffView, {
+						diff: proposal ? proposal.diff : "",
+						truncated: proposal ? proposal.diffTruncated : false,
+						t,
+					}),
+					phase === "committing"
+						? h(
+								"div",
+								{ className: "kb-loading" },
+								h("span", { className: "kb-spinner" }),
+								t("reviseCommitting")
+						  )
+						: null
+				);
+			} else {
+				body = h(
+					"div",
+					{ className: "kb-revise-form" },
+					selection
+						? h(
+								"div",
+								{ className: "kb-revise-selection-wrap" },
+								h("div", { className: "kb-revise-selection-label" }, t("reviseSelectionLabel")),
+								h("blockquote", { className: "kb-explain-quote kb-revise-selection" }, selection)
+						  )
+						: null,
+					h("textarea", {
+						className: "kb-revise-input",
+						value: instruction,
+						rows: 6,
+						autoFocus: true,
+						placeholder: t("revisePlaceholder"),
+						disabled: phase === "generating",
+						onChange: (event) => setInstruction(event.target.value),
+						onKeyDown: (event) => {
+							if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+								event.preventDefault();
+								void generate();
+							}
+						},
+					}),
+					error ? h("div", { className: "kb-banner" }, error) : null,
+					phase === "generating"
+						? h(
+								"div",
+								{ className: "kb-loading" },
+								h("span", { className: "kb-spinner" }),
+								t("reviseGenerating")
+						  )
+						: h("div", { className: "kb-revise-hint" }, t("reviseHint"))
+				);
+			}
+
+			const modelValue = assistantKey(assistant);
+			const modelGroups = [];
+			let modelFound = false;
+			for (const provider of (modelCatalog && modelCatalog.providers) || []) {
+				const options = (provider.models || []).map((entry) => {
+					const value = provider.id + "|" + entry.id;
+					if (value === modelValue) modelFound = true;
+					return h("option", { key: value, value }, entry.name || entry.id);
+				});
+				if (options.length) {
+					modelGroups.push(
+						h("optgroup", { key: provider.id, label: provider.name || provider.id }, options)
+					);
+				}
+			}
+			if (assistant && !modelFound) {
+				modelGroups.unshift(
+					h("option", { key: modelValue, value: modelValue }, assistantLabel || assistant.model)
+				);
+			}
+			const modelSelect = h(
+				"select",
+				{
+					key: "model-select",
+					className: "kb-model-select",
+					"aria-label": t("model"),
+					value: modelValue,
+					disabled: phase === "generating" || !modelGroups.length,
+					title: assistantLabel || (assistant ? assistant.model : ""),
+					onChange: (event) => {
+						const value = String(event.target.value);
+						const cut = value.indexOf("|");
+						if (cut < 0) return;
+						const provider = value.slice(0, cut);
+						const model = value.slice(cut + 1);
+						if (provider && model && onAssistantChange) onAssistantChange({ provider, model });
+					},
+				},
+				modelGroups.length
+					? modelGroups
+					: h("option", { value: "" }, t("modelLoading"))
+			);
+
+			const footer = [];
+			if (phase === "input" || phase === "error") {
+				footer.push(
+					h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: requestClose }, t("cancel")),
+					h("span", { key: "grow", className: "kb-grow" }),
+					h("span", { key: "model-label", className: "kb-model-label" }, t("model")),
+					modelSelect,
+					h(
+						"button",
+						{
+							key: "generate",
+							type: "button",
+							className: "kb-btn kb-btn-primary",
+							disabled: !instruction.trim(),
+							onClick: () => void generate(),
+						},
+						t("reviseGenerate")
+					)
+				);
+			} else if (phase === "generating") {
+				footer.push(
+					h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: requestClose }, t("cancel")),
+					h("span", { key: "grow", className: "kb-grow" }),
+					h("button", { key: "busy", type: "button", className: "kb-btn", disabled: true }, t("reviseGenerating"))
+				);
+			} else if (phase === "preview") {
+				footer.push(
+					h(
+						"button",
+						{
+							key: "back",
+							type: "button",
+							className: "kb-btn",
+							onClick: () => {
+								setError("");
+								setPhase("input");
+							},
+						},
+						t("reviseBack")
+					),
+					h("span", { key: "grow", className: "kb-grow" }),
+					h(
+						"button",
+						{
+							key: "commit",
+							type: "button",
+							className: "kb-btn kb-btn-primary",
+							disabled: !diffUsable,
+							title: diffUsable ? t("reviseConfirm") : t("reviseDiffBlocked"),
+							onClick: () => void commit(),
+						},
+						t("reviseConfirm")
+					)
+				);
+			} else if (phase === "committing") {
+				footer.push(
+					h("span", { key: "grow", className: "kb-grow" }),
+					h("button", { key: "busy", type: "button", className: "kb-btn", disabled: true }, t("reviseCommitting"))
+				);
+			} else {
+				footer.push(
+					h("span", { key: "grow", className: "kb-grow" }),
+					h("button", { key: "done", type: "button", className: "kb-btn kb-btn-primary", onClick: onClose }, t("reviseDone"))
+				);
+			}
+
+			return h(
+				KbDialog,
+				{ title: t("reviseTitle"), glyph: "✎", t, onClose: requestClose, footer, closeDisabled: phase === "committing" },
+				body
+			);
+		}
+
+		function NewDocumentDialog(props) {
+			const { t, rootPath, assistant, modelCatalog, assistantLabel, onClose, onCreated } = props;
+			const [prompt, setPrompt] = useState("");
+			const [phase, setPhase] = useState("input");
+			const [error, setError] = useState("");
+			const [choice, setChoice] = useState(null);
+			const abortRef = useRef(null);
+			const aliveRef = useRef(true);
+
+			useEffect(() => {
+				aliveRef.current = true;
+				return () => {
+					aliveRef.current = false;
+					if (abortRef.current) abortRef.current.abort();
+				};
+			}, []);
+
+			const close = () => {
+				if (abortRef.current) abortRef.current.abort();
+				onClose();
+			};
+
+			const generate = async () => {
+				const text = prompt.trim();
+				if (!text || phase === "generating") return;
+				setPhase("generating");
+				setError("");
+				const controller = new AbortController();
+				abortRef.current = controller;
+				try {
+					const out = await api("/document", {
+						method: "POST",
+						body: {
+							path: rootPath || "",
+							prompt: text,
+							provider: choice ? choice.provider : assistant ? assistant.provider : "",
+							model: choice ? choice.model : assistant ? assistant.model : "",
+						},
+						signal: controller.signal,
+					});
+					if (!aliveRef.current) return;
+					abortRef.current = null;
+					onCreated(out);
+				} catch (e) {
+					if (e && e.name === "AbortError") return;
+					if (aliveRef.current) {
+						setError(e && e.message ? e.message : String(e));
+						setPhase("input");
+					}
+				}
+			};
+
+			const modelValue = choice ? assistantKey(choice) : "";
+			const groups = [];
+			let found = false;
+			for (const provider of (modelCatalog && modelCatalog.providers) || []) {
+				const options = (provider.models || []).map((entry) => {
+					const value = provider.id + "|" + entry.id;
+					if (value === modelValue) found = true;
+					return h("option", { key: value, value }, entry.name || entry.id);
+				});
+				if (options.length) {
+					groups.push(h("optgroup", { key: provider.id, label: provider.name || provider.id }, options));
+				}
+			}
+			if (choice && !found) {
+				groups.unshift(h("option", { key: modelValue, value: modelValue }, choice.model));
+			}
+			const modelSelect = h(
+				"select",
+				{
+					className: "kb-model-select",
+					"aria-label": t("model"),
+					value: modelValue,
+					disabled: phase === "generating",
+					onChange: (event) => {
+						const value = String(event.target.value);
+						const cut = value.indexOf("|");
+						if (cut < 0) {
+							setChoice(null);
+							return;
+						}
+						setChoice({ provider: value.slice(0, cut), model: value.slice(cut + 1) });
+					},
+				},
+				h(
+					"option",
+					{ value: "" },
+					t("followCurrentModel") + (assistantLabel ? "（" + assistantLabel + "）" : "")
+				),
+				groups
+			);
+
+			const body = h(
+				"div",
+				{ className: "kb-newdoc-form" },
+				h("textarea", {
+					className: "kb-revise-input kb-newdoc-input",
+					rows: 5,
+					autoFocus: true,
+					value: prompt,
+					placeholder: t("newDocPromptPlaceholder"),
+					disabled: phase === "generating",
+					onChange: (event) => setPrompt(event.target.value),
+				}),
+				h("div", { className: "kb-newdoc-hint" }, t("newDocHint")),
+				h(
+					"details",
+					{ className: "kb-newdoc-model" },
+					h("summary", null, t("modelOptional")),
+					modelSelect
+				),
+				error ? h("div", { className: "kb-banner" }, error) : null,
+				phase === "generating"
+					? h(
+							"div",
+							{ className: "kb-loading" },
+							h("span", { className: "kb-spinner" }),
+							t("generatingDoc")
+					  )
+					: null
+			);
+
+			const footer = [
+				h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: close }, t("cancel")),
+				h("span", { key: "grow", className: "kb-grow" }),
+				h(
+					"button",
+					{
+						key: "create",
+						type: "button",
+						className: "kb-btn kb-btn-primary",
+						disabled: phase === "generating" || !prompt.trim(),
+						onClick: () => void generate(),
+					},
+					t("generateAndCreate")
+				),
+			];
+
+			return h(
+				KbDialog,
+				{ title: t("newDocument"), glyph: "📄", t, onClose: close, footer, className: "kb-newdoc-modal" },
+				body
 			);
 		}
 
@@ -1655,14 +2808,27 @@ window.__ModuleLoader__.load({
 			const [syncing, setSyncing] = useState(false);
 			const [syncNotice, setSyncNotice] = useState("");
 			const [error, setError] = useState(null);
+			const [ctxMenu, setCtxMenu] = useState(null);
+			const [explainTarget, setExplainTarget] = useState(null);
+			const [reviseOpen, setReviseOpen] = useState(false);
+			const [reviseSeed, setReviseSeed] = useState({ selection: "", instruction: "" });
+			const [newDocOpen, setNewDocOpen] = useState(false);
+			const [assistant, setAssistant] = useState(() => readStoredAssistant());
+			const [modelCatalog, setModelCatalog] = useState(null);
 
 			const viewRef = useRef(null);
+			const menuRef = useRef(null);
+			const noticeTimer = useRef(0);
 			const generationRef = useRef(0);
-			const restored = useRef(false);
-			const booted = useRef(false);
 			// The anchor handler outlives any single render, so it reads the live
 			// section list through this box instead of a captured closure value.
 			const anchorCtx = useRef({});
+
+			useEffect(() => {
+				return () => {
+					if (noticeTimer.current) clearTimeout(noticeTimer.current);
+				};
+			}, []);
 
 			const setViewNode = useCallback((el) => {
 				viewRef.current = el;
@@ -1676,6 +2842,52 @@ window.__ModuleLoader__.load({
 					setError(e && e.message ? e.message : String(e));
 				}
 			}, []);
+
+			const loadModels = useCallback(async () => {
+				try {
+					const data = await api("/models");
+					setModelCatalog(data);
+					const stored = readStoredAssistant();
+					const selected = stored || (data && data.selected) || null;
+					const known = selected && data && (data.providers || []).some(
+						(provider) =>
+							provider.id === selected.provider &&
+							(provider.models || []).some((entry) => entry.id === selected.model)
+					);
+					const next = known ? selected : (data && data.selected) || selected;
+					if (next) {
+						setAssistant(next);
+						saveStoredAssistant(next);
+					}
+				} catch (e) {
+					// The picker falls back to the current model; generation still works.
+				}
+			}, []);
+
+			const chooseAssistant = useCallback((next) => {
+				setAssistant(next);
+				saveStoredAssistant(next);
+			}, []);
+
+			const assistantLabel = useMemo(() => {
+				if (!assistant) return "";
+				const providers = (modelCatalog && modelCatalog.providers) || [];
+				for (const provider of providers) {
+					if (provider.id !== assistant.provider) continue;
+					const hit = (provider.models || []).find((entry) => entry.id === assistant.model);
+					if (hit) return hit.name || hit.id;
+				}
+				return assistant.model;
+			}, [assistant, modelCatalog]);
+
+			const openRevision = useCallback(
+				(selection) => {
+					const text = String(selection || "").trim().slice(0, 8000);
+					setReviseSeed({ selection: text, instruction: "" });
+					setReviseOpen(true);
+				},
+				[t]
+			);
 
 			/** Drop the open document and go back to a clean, empty view. */
 			const resetDocument = useCallback(() => {
@@ -1694,10 +2906,10 @@ window.__ModuleLoader__.load({
 					setTree(data);
 					if (data) generationRef.current = data.generation;
 					setError(data.error || null);
-					// Switching the source (GitHub repo <-> local folder) leaves
-					// view.file pointing at a path that no longer exists. Drop it
-					// instead of open()ing it and reporting a missing file.
-					if (view.file && treePaths(data).indexOf(view.file) < 0) resetDocument();
+					// Never close the open document because a repository update
+					// briefly reports a different/empty file set. Source switches
+					// reset explicitly; a real deletion is handled by an explicit
+					// load, while auto updates must keep the reader in place.
 					return data;
 				} catch (e) {
 					setError(e && e.message ? e.message : String(e));
@@ -1705,8 +2917,9 @@ window.__ModuleLoader__.load({
 				}
 			}, [resetDocument]);
 
-			const loadFile = useCallback(async (path, restoreScroll) => {
+			const loadFile = useCallback(async (path, restoreScroll, keepOnError) => {
 				view.file = path;
+				rememberLastFile(path);
 				setDocError(null);
 				try {
 					const data = await api("/file?path=" + encodeURIComponent(path));
@@ -1721,16 +2934,65 @@ window.__ModuleLoader__.load({
 						}
 					});
 				} catch (e) {
-					setDoc(null);
-					setDocError(e && e.message ? e.message : String(e));
+					// An automatic refresh can race the repository checkout or a
+					// scan. Keep the current document instead of blanking the view;
+					// only an explicit open reports the failure and clears it.
+					if (!keepOnError) {
+						setDoc(null);
+						setDocError(e && e.message ? e.message : String(e));
+					}
 				}
 			}, []);
+
+			/**
+			 * The one refresh path shared by both refresh buttons and by the
+			 * post-revision / post-create hooks:
+			 *   repo mode: pull main, rescan, reload the open file;
+			 *   local mode: rescan and reload only.
+			 */
+			const refreshAll = useCallback(async () => {
+				setSyncing(true);
+				let syncError = null;
+				let action = "";
+				try {
+					const repoMode = Boolean(config && config.mode === "repo");
+					if (repoMode) {
+						try {
+							const result = await api("/sync", { method: "POST", body: {} });
+							action = result && result.sync ? result.sync.action : "";
+						} catch (e) {
+							syncError = e;
+						}
+					}
+					const data = await refresh(true);
+					const stillThere =
+						view.file &&
+						data &&
+						data.roots &&
+						data.roots.length &&
+						treePaths(data).indexOf(view.file) >= 0;
+					if (stillThere) await loadFile(view.file, true, true);
+					if (syncError) setError(syncError && syncError.message ? syncError.message : String(syncError));
+					else if (action === "up-to-date") setSyncNotice(t("syncUpToDate"));
+					else if (action === "updated" || action === "cloned") setSyncNotice(t("syncDone"));
+					else if (!repoMode) setSyncNotice(t("refreshed"));
+					return data;
+				} catch (e) {
+					setError(e && e.message ? e.message : String(e));
+					return null;
+				} finally {
+					setSyncing(false);
+				}
+			}, [config, refresh, loadFile, t]);
 
 			// A stable prefix keeps generated ids unique inside one document.
 			const docPrefix = useMemo(
 				() => "kb-" + String((doc && doc.name) || "doc").replace(/[^\w]/g, ""),
 				[doc]
 			);
+
+			const docMeta = useMemo(() => (doc ? parseFrontmatter(doc.content) : null), [doc]);
+			const currentDocTitle = (docMeta && docMeta.title) || (doc && doc.name) || "";
 
 			/* ---- Markdown mode: a plain preview, our tags removed ---- */
 			const markdownHtml = useMemo(() => {
@@ -1823,6 +3085,70 @@ window.__ModuleLoader__.load({
 			const [sectionIndex, setSectionIndex] = useState(0);
 			const [activeBlock, setActiveBlock] = useState(-1);
 			const activeSection = sections[sectionIndex] || sections[0] || null;
+
+			/**
+			 * Only the rendered Site view offers the explanation. Markdown and
+			 * RAW stay untouched so their native selection behavior is preserved.
+			 */
+			const openExplainMenu = useCallback(
+				(event) => {
+					if (mode !== "html" || !doc || !viewRef.current) return;
+					const selection = window.getSelection();
+					if (!selection || selection.rangeCount === 0) return;
+					const text = selection.toString().trim();
+					if (!text) return;
+					const range = selection.getRangeAt(0);
+					const node = range.commonAncestorContainer;
+					const element = node && node.nodeType === 3 ? node.parentElement : node;
+					if (!element || !viewRef.current.contains(element)) return;
+					event.preventDefault();
+					const menuWidth = 156;
+					const menuHeight = 136;
+					const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8));
+					const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8));
+					setCtxMenu({
+						x,
+						y,
+						text: text.slice(0, 8000),
+						section: (activeSection && activeSection.title) || "",
+						context: ((viewRef.current.innerText || viewRef.current.textContent || "") + "").slice(
+							0,
+							12000
+						),
+					});
+				},
+				[mode, doc, activeSection, currentDocTitle]
+			);
+
+			useEffect(() => {
+				if (!ctxMenu) return undefined;
+				const close = (event) => {
+					if (menuRef.current && event.target && menuRef.current.contains(event.target)) return;
+					setCtxMenu(null);
+				};
+				const onKey = (event) => {
+					if (event.key === "Escape") setCtxMenu(null);
+				};
+				window.addEventListener("mousedown", close, true);
+				window.addEventListener("scroll", close, true);
+				window.addEventListener("resize", close);
+				window.addEventListener("keydown", onKey);
+				return () => {
+					window.removeEventListener("mousedown", close, true);
+					window.removeEventListener("scroll", close, true);
+					window.removeEventListener("resize", close);
+					window.removeEventListener("keydown", onKey);
+				};
+			}, [ctxMenu]);
+
+			const handleCommitted = useCallback(
+				async (body) => {
+					const hash = body && body.commit ? String(body.commit).slice(0, 7) : "";
+					await refreshAll();
+					setSyncNotice(hash ? t("reviseCommitted") + " " + hash : t("reviseUpdated"));
+				},
+				[refreshAll, t]
+			);
 
 			// The scroll spy writes the same state the nav writes, so both have to
 			// agree on the current block without waiting for a render.
@@ -2023,23 +3349,43 @@ window.__ModuleLoader__.load({
 			useEffect(() => {
 				if (!view.sourceChanged) return;
 				view.sourceChanged = false;
+				forgetLastFile();
 				resetDocument();
 				void refresh(true);
 			});
 
 			useEffect(() => {
-				if (booted.current) return;
-				booted.current = true;
-				void loadConfig();
-				void refresh(false).then((data) => {
-					if (view.file) {
-						restored.current = true;
-						void loadFile(view.file, true);
-					} else {
+				let alive = true;
+				const restoreOpen = (data, tries) => {
+					if (!alive) return;
+					const wanted = view.file || readLastFile();
+					if (!wanted) {
 						setPickerOpen(true);
+						return;
 					}
-				});
-			}, [refresh, loadFile]);
+					if (treePaths(data).indexOf(wanted) >= 0) {
+						view.file = wanted;
+						void loadFile(wanted, true);
+						return;
+					}
+					// The Host scans on startup. An empty list while scanning is
+					// not evidence that the remembered document disappeared.
+					if ((!data || data.scanning) && tries < 24) {
+						setTimeout(() => {
+							if (!alive) return;
+							void refresh(false).then((next) => restoreOpen(next, tries + 1));
+						}, 250);
+						return;
+					}
+					setPickerOpen(true);
+				};
+				void loadConfig();
+				void loadModels();
+				void refresh(false).then((data) => restoreOpen(data, 0));
+				return () => {
+					alive = false;
+				};
+			}, [refresh, loadFile, loadModels]);
 
 			/**
 			 * Background refresh: the Host polls the remote on its own interval
@@ -2060,9 +3406,12 @@ window.__ModuleLoader__.load({
 						generationRef.current = data.generation;
 						if (changed) {
 							setError(data.error || null);
-							// The list changed under us; reload the open file so the
-							// reader never shows a stale copy.
-							if (view.file) await loadFile(view.file, true);
+							// The list changed under us; reload the open file only when
+							// it is still in the new tree. A scan/update can transiently
+							// report it missing; keep the reader in the document.
+							if (view.file && treePaths(data).indexOf(view.file) >= 0) {
+								await loadFile(view.file, true, true);
+							}
 						}
 					} catch (e) {
 						// A failed poll is not worth a banner; the next tick retries.
@@ -2087,22 +3436,14 @@ window.__ModuleLoader__.load({
 				[loadFile]
 			);
 
-			const syncNow = useCallback(async () => {
-				setSyncing(true);
-				try {
-					const result = await api("/sync", { method: "POST", body: {} });
-					// Say plainly whether the fetch was skipped because nothing moved.
-					const action = result && result.sync ? result.sync.action : "";
-					if (action === "up-to-date") setSyncNotice(t("syncUpToDate"));
-					else if (action === "updated" || action === "cloned") setSyncNotice(t("syncDone"));
-					else setSyncNotice("");
-					await refresh(true);
-				} catch (e) {
-					setError(e && e.message ? e.message : String(e));
-				} finally {
-					setSyncing(false);
-				}
-			}, [refresh]);
+			const openCreatedDocument = useCallback(
+				async (out) => {
+					setNewDocOpen(false);
+					await refreshAll();
+					await loadFile(out.path, false);
+				},
+				[refreshAll, loadFile]
+			);
 
 			// HTML renders the tutorial's own tag syntax; Markdown hides those tags
 			// but stays source; RAW is the file exactly as it is on disk.
@@ -2111,6 +3452,7 @@ window.__ModuleLoader__.load({
 			const activeRoot = roots[0] || null;
 			const totalFiles = roots.reduce((n, r) => n + r.files.length, 0);
 			const isRepo = Boolean(activeRoot && activeRoot.mode && activeRoot.mode !== "local");
+			const readOnly = Boolean(tree && tree.readOnly);
 
 			// The configured root, and the open document's path relative to it.
 			const defaultPath = (config && config.active && config.active.path) || (activeRoot && activeRoot.path) || "";
@@ -2188,16 +3530,31 @@ window.__ModuleLoader__.load({
 								shortCommit
 						  )
 						: null,
-					isRepo
+					doc && !readOnly
 						? h(
 								"button",
 								{
 									type: "button",
-									className: "kb-btn",
-									disabled: syncing,
-									onClick: () => void syncNow(),
+									className: "kb-btn kb-revise-btn",
+									title: t("reviseHint"),
+									onClick: () => openRevision(""),
 								},
-								syncing ? t("syncing") : t("sync")
+								h("span", { className: "kb-revise-glyph" }, "✎"),
+								t("revise")
+						  )
+						: null,
+					defaultPath
+						? h(
+								"button",
+								{
+									type: "button",
+									className: "kb-icon-btn kb-refresh-btn",
+									title: t("refreshAll"),
+									"aria-label": t("refreshAll"),
+									disabled: syncing,
+									onClick: () => void refreshAll(),
+								},
+								h("span", { className: syncing ? "kb-spin-glyph" : "" }, "⟳")
 						  )
 						: null,
 					h(
@@ -2237,7 +3594,9 @@ window.__ModuleLoader__.load({
 									"div",
 									{ className: "kb-outline-head" },
 									h("span", { className: "kb-outline-title" }, t("outline")),
-									h("span", { className: "kb-outline-count" }, sections.length + " " + t("chaptersUnit"))
+									h("span", { className: "kb-outline-count" }, sections.length + " " + t("chaptersUnit")),
+									h("span", { className: "kb-grow" }),
+									h("span", { className: "kb-outline-hint" }, t("explainHint"))
 								),
 								h(
 									"div",
@@ -2301,9 +3660,11 @@ window.__ModuleLoader__.load({
 						"data-mode": mode,
 						"data-blank": doc ? undefined : "1",
 						ref: setViewNode,
+						onContextMenu: openExplainMenu,
 						onScroll: (e) => {
 							const root = e.currentTarget;
 							view.scrollTop = root.scrollTop;
+							if (ctxMenu) setCtxMenu(null);
 							if (mode !== "html") return;
 							// One outline update per frame; a raw handler fires far
 							// more often than the highlight can change.
@@ -2410,10 +3771,124 @@ window.__ModuleLoader__.load({
 						  )
 					)
 				),
+				ctxMenu
+					? h(
+							"div",
+							{
+								className: "kb-ctxmenu",
+								ref: menuRef,
+								role: "menu",
+								style: { left: ctxMenu.x + "px", top: ctxMenu.y + "px" },
+								onContextMenu: (event) => event.preventDefault(),
+							},
+							h(
+								"button",
+								{
+									type: "button",
+									role: "menuitem",
+									className: "kb-ctxmenu-item",
+									onClick: () => {
+										const target = ctxMenu;
+										setCtxMenu(null);
+										setExplainTarget(target);
+									},
+								},
+								h("span", { className: "kb-ctxmenu-icon" }, "✦"),
+								h("span", null, t("explain"))
+							),
+							readOnly
+								? null
+								: h(
+										"button",
+										{
+											type: "button",
+											role: "menuitem",
+											className: "kb-ctxmenu-item",
+											onClick: () => {
+												const selection = ctxMenu.text;
+												setCtxMenu(null);
+												openRevision(selection);
+											},
+										},
+										h("span", { className: "kb-ctxmenu-icon" }, "✎"),
+										h("span", null, t("revise"))
+								  ),
+							h(
+								"button",
+								{
+									type: "button",
+									role: "menuitem",
+									className: "kb-ctxmenu-item",
+									onClick: () => {
+										const value = ctxMenu.text;
+										setCtxMenu(null);
+										writeClipboard(value)
+											.then(() => {
+												setSyncNotice(t("copied"));
+												if (noticeTimer.current) clearTimeout(noticeTimer.current);
+												noticeTimer.current = setTimeout(() => setSyncNotice(""), 1800);
+											})
+											.catch(() => {
+												setSyncNotice(t("copyFailed"));
+												if (noticeTimer.current) clearTimeout(noticeTimer.current);
+												noticeTimer.current = setTimeout(() => setSyncNotice(""), 1800);
+											});
+									},
+								},
+								h("span", { className: "kb-ctxmenu-icon" }, "⧉"),
+								h("span", null, t("copy"))
+							)
+					  )
+					: null,
+				explainTarget
+					? h(ExplainDialog, {
+							text: explainTarget.text,
+							section: explainTarget.section,
+							context: explainTarget.context,
+							t,
+							assistant,
+							assistantLabel,
+							onClose: () => setExplainTarget(null),
+					  })
+					: null,
+				newDocOpen
+					? h(NewDocumentDialog, {
+							t,
+							rootPath: defaultPath,
+							assistant,
+							modelCatalog,
+							assistantLabel,
+							onClose: () => setNewDocOpen(false),
+							onCreated: openCreatedDocument,
+					  })
+					: null,
+				reviseOpen && doc
+					? h(ReviseDialog, {
+							doc,
+							t,
+							assistant,
+							modelCatalog,
+							assistantLabel,
+							selection: reviseSeed.selection,
+							initialInstruction: reviseSeed.instruction,
+							onAssistantChange: chooseAssistant,
+							onClose: () => setReviseOpen(false),
+							onCommitted: handleCommitted,
+					  })
+					: null,
 				pickerOpen
 					? h(DirectoryPicker, {
 							startPath: defaultPath,
 							focusPath: view.file || (doc && doc.path) || "",
+							onNewDocument:
+								defaultPath && !readOnly
+									? () => {
+											setPickerOpen(false);
+											setNewDocOpen(true);
+									  }
+									: null,
+							onRefresh: refreshAll,
+							refreshing: syncing,
 							onClose: () => setPickerOpen(false),
 							onPickFile: (filePath) => void pickFile(filePath),
 							t,
@@ -2471,19 +3946,69 @@ window.__ModuleLoader__.load({
 				copyKey: "复制公钥",
 				copied: "已复制",
 				copyFailed: "复制失败，请手动从 ~/.dsh-doc-vault/keys/id_ed25519.pub 取",
-				checkHeading: "连通性",
+				authHeading: "GitHub 认证",
+				authDescToken: "写入时先提交到 feat 分支，再自动提 PR 合并回 main。",
+				authDescDeployKey: "写入时直接推送到 main，需要 main 的写权限，不创建 PR。",
+				authToken: "Access Token（推荐）",
+				authDeployKey: "Deploy Key",
+				authNone: "不认证（只读）",
+				authDescNone: "只读取公开仓库，不写入、不提交。",
+				authNoneNote: "Read-Only：不会修改仓库，修订等写入入口已隐藏。",
+				tokenHeading: "Access Token",
+				tokenPlaceholder: "github_pat_… 或 ghp_…",
+				tokenSave: "保存并校验",
+				tokenSaving: "保存中…",
+												tokenEmpty: "先粘贴一个 Token 再保存。",
+				tokenSaved: "Token 已保存",
+				tokenRepoFailed: "仓库校验未通过：",
+				tokenKindFine: "细粒度 token",
+				tokenKindClassic: "经典 token（账号级）",
+				tokenHelpIntro:
+					"细粒度 Token 只需授权这个仓库。第一次配置按下面几步做，之后只需在本页粘贴 Token。",
+				tokenHelpStep1:
+					"打开 GitHub 的 Personal access tokens → Fine-grained tokens，点 Generate new token。",
+				tokenHelpStep2Repo:
+					"Repository access 选 Only select repositories，只勾选 {repo}。",
+				tokenHelpStep2NoRepo:
+					"先在上面填写仓库地址；Repository access 选 Only select repositories，只勾这个仓库。",
+				tokenHelpStep3:
+					"Permissions 里把 Contents 设为 Read and write，把 Pull requests 设为 Read and write；Metadata 会自动是只读。",
+				tokenHelpStep4:
+					"生成后复制 github_pat_ 开头的一串，粘贴到上面的输入框——失焦或点测试时会自动保存，不需要再点按钮。",
+				tokenHelpStep5:
+					"点「测试连通性」：读取、写入、仓库权限都是 ✓ 即可；PR 行只验证能否读取 Pull requests，自动合并还需要 Pull requests: Read and write，首次修订时验证。",
+				tokenHelpClassic:
+					"用经典 token 也行，但要勾 repo（等于整个账号所有私有库的读写权限），不如细粒度 token 安全。",
+				tokenHelpOpen: "打开 GitHub 创建页面 ↗",
+				tokenHelpClear:
+					"要清除已保存的 Token：删除 ~/.dsh-doc-vault/token 即可（或粘贴新 Token 覆盖）。",
+				tokenHelpToggle: "第一次配置？如何生成 Token",
+				deployHelpToggle: "第一次配置？如何添加 Deploy Key",
+				deployKeyIntro:
+					"Deploy Key 由本机生成，私钥不出本机，GitHub 只保存公钥；该模式写入会直接推送到默认分支。",
+				checkNotRun: "未通过连通性测试，配置不生效",
+				tokenHelpHide: "收起配置说明",
+				tokenReplaceShort: "粘贴新的 Token 覆盖",
+				tokenReadOnly:
+					"Token 已保存，但只有读权限：Contents 需要 Read and write，否则修订无法推送和自动合并。",
+												checkHeading: "连通性",
 				checkRun: "测试连通性",
 				checking: "检测中…",
 				checkGit: "git",
 				checkGh: "gh",
 				checkRead: "读取",
 				checkWrite: "写入",
+				checkAuth: "认证",
+				checkApi: "仓库权限",
+				checkPr: "PR 读取",
 				notInstalled: "未安装",
 				notLoggedIn: "未登录",
 				loggedIn: "已登录",
 				checkFailed: "测试失败：",
 				privateHeading: "GitHub 仓库地址",
 				syncing: "同步中…",
+				refreshAll: "刷新",
+				refreshed: "已刷新",
 				syncUpToDate: "已是最新",
 				syncDone: "已更新",
 				modeMarkdown: "Markdown",
@@ -2499,6 +4024,57 @@ window.__ModuleLoader__.load({
 				refresh120: "每 120 秒",
 				rescan: "重新扫描",
 				sync: "同步仓库",
+				close: "关闭",
+				explain: "解释",
+				explainHint: "划词右键可解释",
+				model: "模型",
+				modelLoading: "加载模型…",
+				explainTitle: "解释选中内容",
+				explainLoading: "正在解释…",
+				explainEmpty: "模型没有返回解释内容。",
+				explainQuote: "选中文字",
+				explainCopy: "复制解释",
+				explainCopied: "已复制",
+				explainInterrupted: "解释连接中断，已保留收到的部分。",
+				retry: "重试",
+				copy: "复制",
+				copied: "已复制",
+				copyFailed: "复制失败",
+				revise: "修订",
+				reviseSelectionLabel: "选中文字",
+				reviseTitle: "修订文档",
+				reviseHint: "按你的要求修改这篇文档；确认后提交到仓库",
+				revisePlaceholder: "例如：把开头结论改得更直接；补一段关于缓存失效的说明…",
+				reviseGenerate: "生成修订",
+				reviseGenerating: "模型正在按文档站规则修订…",
+				revisePreview: "变更预览",
+				reviseNoDiff: "没有可显示的 diff。",
+				revisePlanRepo: "将基于 {base} 创建新分支，提交并推送后尝试远端合并。",
+				revisePlanLocal: "将写入本地目录；如果目录是 git 仓库则提交。",
+				reviseBack: "返回修改",
+				reviseConfirm: "确认提交",
+				reviseCommitting: "正在提交…",
+				reviseCommitted: "已提交",
+				reviseUpdated: "已更新",
+				reviseBranch: "分支",
+				revisePushed: "已推送",
+				revisePushPending: "未推送",
+				reviseMerge: "远端合并",
+				reviseMerged: "已合并",
+				reviseNotMerged: "未合并",
+				reviseNotCommitted: "未提交",
+				reviseDiffError: "无法生成 diff：",
+				reviseDiffMissing: "没有可显示的 diff，提交已禁用。请重新生成修订稿。",
+				reviseDiffTruncated: "diff 太长已截断，无法完整预览；请缩小修订范围后重新生成。",
+				reviseDiffBlocked: "需要完整 diff 才能提交",
+				reviseDone: "完成",
+				newDocument: "新建文档",
+				generatingDoc: "正在读取 Skill 和 README 并生成…",
+				generateAndCreate: "生成并创建",
+				newDocPromptPlaceholder: "描述你想写的文档，例如：写一篇 Cordis 插件开发入门，面向第一次接触的开发者…",
+				newDocHint: "AI 会生成文件名和标题；会读取插件 Skill 和文档库 README。",
+				modelOptional: "模型（可选）",
+				followCurrentModel: "跟随当前模型（默认）",
 			},
 			en: {
 				panel: "Doc Vault",
@@ -2558,19 +4134,62 @@ window.__ModuleLoader__.load({
 				checkGh: "gh",
 				checkRead: "Read",
 				checkWrite: "Write",
+				checkAuth: "Auth",
+				checkApi: "Repo access",
+				checkPr: "PR read",
 				notInstalled: "not installed",
 				notLoggedIn: "not signed in",
 				loggedIn: "signed in",
 				checkFailed: "Test failed: ",
 				privateHeading: "GitHub repository URL",
-				tokenHint:
-					"Prefer a fine-grained token: authorise only this repository with Contents: Read, so it is scoped to the repository instead of the whole account.",
-				tokenCreate: "Create a token for this repo",
-				tokenCovers: "Token can read",
-				tokenKindFine: "repository-scoped",
-				tokenKindClassic: "account-wide",
-				tokenRejected: "The token cannot read this repository",
-				syncing: "Syncing…",
+				authHeading: "GitHub credentials",
+				authDescToken:
+					"Writes go to a feat branch first, then a pull request is opened and merged into main.",
+				authDescDeployKey:
+					"Writes are pushed straight to main; requires write access and opens no pull request.",
+				authToken: "Access token (recommended)",
+				authDeployKey: "Deploy key",
+				authNone: "No auth (read-only)",
+				authDescNone: "Read a public repository only; nothing is written or committed.",
+				authNoneNote: "Read-Only: the repository is never modified; write actions such as revision are hidden.",
+				tokenHeading: "Access token",
+				tokenPlaceholder: "github_pat_… or ghp_…",
+				tokenSave: "Save and verify",
+				tokenSaving: "Saving…",
+												tokenEmpty: "Paste a token before saving.",
+				tokenSaved: "Token saved",
+				tokenRepoFailed: "Repository check failed: ",
+				tokenKindFine: "fine-grained token",
+				tokenKindClassic: "classic token (account-wide)",
+				tokenHelpIntro:
+					"A fine-grained token scoped to this repository is enough. Walk through these steps once; after that you only paste a token here.",
+				tokenHelpStep1:
+					"Open GitHub's Personal access tokens → Fine-grained tokens and click Generate new token.",
+				tokenHelpStep2Repo:
+					"Repository access: Only select repositories, and pick {repo}.",
+				tokenHelpStep2NoRepo:
+					"Fill in the repository URL above first; then set Repository access to Only select repositories and pick it.",
+				tokenHelpStep3:
+					"Permissions: set Contents to Read and write and Pull requests to Read and write; Metadata stays read-only automatically.",
+				tokenHelpStep4:
+					"Copy the github_pat_… value and paste it above; it saves automatically when the field loses focus or you run the test.",
+				tokenHelpStep5:
+					"Run Test connection: read, write and repo access should be ✓. The PR row only proves Pull requests can be read; merging needs Pull requests: Read and write and is exercised by the first revision.",
+				tokenHelpClassic:
+					"A classic token also works but needs the repo scope, which is account-wide and broader than necessary.",
+				tokenHelpOpen: "Open the GitHub token page ↗",
+				tokenHelpClear:
+					"To clear the saved token, delete ~/.dsh-doc-vault/token (or paste a new one to overwrite it).",
+				tokenHelpToggle: "First time? How to create a token",
+				deployHelpToggle: "First time? How to add a deploy key",
+				deployKeyIntro:
+					"The key pair is generated on this machine and only the public half is stored on GitHub; writes go straight to the default branch.",
+				checkNotRun: "Connectivity not tested; the configuration is not active",
+				tokenHelpHide: "Hide setup steps",
+				tokenReplaceShort: "Paste a new token to replace it",
+				tokenReadOnly:
+					"Token saved, but it is read-only: Contents needs Read and write, otherwise revisions cannot push or merge.",
+												syncing: "Syncing…",
 				syncUpToDate: "Already up to date",
 				syncDone: "Updated",
 				modeMarkdown: "Markdown",
@@ -2586,6 +4205,57 @@ window.__ModuleLoader__.load({
 				refresh120: "Every 120s",
 				rescan: "Rescan",
 				sync: "Sync repository",
+				close: "Close",
+				explain: "Explain",
+				explainHint: "Select text, right-click to explain",
+				model: "Model",
+				modelLoading: "Loading models…",
+				explainTitle: "Explain selection",
+				explainLoading: "Explaining…",
+				explainEmpty: "The model returned no explanation.",
+				explainQuote: "Selected text",
+				explainCopy: "Copy explanation",
+				explainCopied: "Copied",
+				explainInterrupted: "The explanation stream was interrupted; the received part is kept.",
+				retry: "Retry",
+				copy: "Copy",
+				copied: "Copied",
+				copyFailed: "Copy failed",
+				revise: "Revise",
+				reviseSelectionLabel: "Selected text",
+				reviseTitle: "Revise document",
+				reviseHint: "Tell the model what to change; confirm to commit it to the repository",
+				revisePlaceholder: "e.g. make the opening conclusion more direct; add a note about cache invalidation…",
+				reviseGenerate: "Generate revision",
+				reviseGenerating: "The model is revising under the documentation rules…",
+				revisePreview: "Change preview",
+				reviseNoDiff: "No diff is available.",
+				revisePlanRepo: "Create a new branch from {base}, commit, push, then try to merge remotely.",
+				revisePlanLocal: "Write to the local folder; commit when it is a git repository.",
+				reviseBack: "Back",
+				reviseConfirm: "Commit revision",
+				reviseCommitting: "Committing…",
+				reviseCommitted: "Committed",
+				reviseUpdated: "Updated",
+				reviseBranch: "Branch",
+				revisePushed: "Pushed",
+				revisePushPending: "Not pushed",
+				reviseMerge: "Remote merge",
+				reviseMerged: "merged",
+				reviseNotMerged: "not merged",
+				reviseNotCommitted: "not committed",
+				reviseDiffError: "Could not build a diff: ",
+				reviseDiffMissing: "There is no visible diff, so commit is disabled. Generate the revision again.",
+				reviseDiffTruncated: "The diff is too long and was truncated; narrow the revision and generate again.",
+				reviseDiffBlocked: "A complete diff is required to commit",
+				reviseDone: "Done",
+				newDocument: "New document",
+				generatingDoc: "Reading the Skill and README, then writing…",
+				generateAndCreate: "Generate and create",
+				newDocPromptPlaceholder: "Describe the document you want, e.g. a Cordis plugin tutorial for first-time developers…",
+				newDocHint: "AI picks the filename and title, and reads the plugin Skill and the document root README.",
+				modelOptional: "Model (optional)",
+				followCurrentModel: "Follow the current model (default)",
 			},
 		};
 

@@ -52,12 +52,12 @@ git push origin main --follow-tags
 ## 发布到 npm
 
 ```sh
-npm publish --registry=https://registry.npmjs.org --access public
+npm publish --access public
 ```
 
 注意三点：
 
-- 默认 registry 可能是内网镜像，**必须带 `--registry`**
+- 默认 registry 已改成公共源 `https://registry.npmjs.org/`，不用再带 `--registry`
 - 2FA 开了 `auth-and-writes` 时，`npm publish` 要么提示 6 位码（TOTP），要么需要
   「带 bypass 2FA 的 Granular Access Token」
 - 包名已占用时不能覆盖同版本，改版本号再发
@@ -131,5 +131,4 @@ icon: https://raw.githubusercontent.com/nahyuw/dsh-doc-vault/main/assets/icon-18
 先确认推的是 `main`，并且 `--follow-tags` 把 tag 一起推了（只推分支 tag 不会跟过去）。
 
 **npm 发不上去**
-`dsh plugin` 发布需要登录公共 registry：`npm login --registry=https://registry.npmjs.org`，
-默认源可能是内网镜像，发布时要显式带 `--registry`。
+发布需要登录公共 registry：`npm login`。默认源已指向 `https://registry.npmjs.org/`。

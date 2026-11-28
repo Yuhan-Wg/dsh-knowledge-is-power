@@ -8,5 +8,8 @@
           path: ''
         repo:
           url: ''
+          # token: 一个 Access Token 管 git 与 REST API；deploy-key: 本机生成
+          # 的 Deploy Key 管 git，提 PR 仍需要 gh。
+          auth: token
         refresh:
           interval: 30

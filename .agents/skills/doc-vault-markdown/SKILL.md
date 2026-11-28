@@ -1,9 +1,9 @@
 ---
 name: doc-vault-markdown
 description: >-
-  为「文档站」（dsh-doc-vault）插件编写、改写、校对 Markdown 文档。这个插件把 Markdown 渲染成教程风格的阅读页，提供按 # / ## 生成的章节导航、以及 hero / stats / toc / callout / figure / quiz / cards 等自定义组件标签。当用户要求写一份给文档站看的文档、要求文档带章节导航或教程风格组件、或反馈"渲染不对/组件没出来/目录多了一层"时使用。
+  为「文档站」（dsh-doc-vault）插件编写、改写、校对 Markdown 文档。这个插件把 Markdown 渲染成教程风格的阅读页，提供按 # / ## 生成的章节导航、以及 hero / stats / toc / callout / figure / quiz / cards 等自定义组件标签。当用户要求写一份给文档站看的文档、要求文档带章节导航或教程风格组件、或反馈"渲染不对/组件没出来/目录多了一层"时使用；也覆盖把已发布文档更新到 GitHub 的分支 + PR + 自动合并流程。
 whenToUse: >-
-  用户要写或改一份会被「文档站」渲染的 Markdown（教程、手册、知识库、说明文档），或要求加入提示框、架构图谱、自测题、统计行、卡片组等组件时。
+  用户要写或改一份会被「文档站」渲染的 Markdown（教程、手册、知识库、说明文档），或要求加入提示框、架构图谱、自测题、统计行、卡片组等组件时；或要更新已发布到 GitHub 的知识库/文档时。
 ---
 
 # 为「文档站」编写 Markdown
@@ -26,6 +26,7 @@ whenToUse: >-
 | 写首页 / 教程入口 | `templates/homepage.md` |
 | 要用某个组件，忘了语法 | `references/tags.md`，按标签名查 |
 | 写完了但渲染不对 | `references/troubleshooting.md`，按症状查 |
+| 要更新已发布仓库 / 多个会话并发写 | `references/git-workflow.md` |
 
 ## 三条硬规则
 
@@ -86,6 +87,22 @@ label: Ch.10 Extension API 全表
 **`meta` 不要写成单行。** `<!-- meta a | b -->` 会一直收集正文到文件末尾并整体丢弃，等于删掉整篇正文。只用三行写法，`-->` 独占一行，其下一行留空。
 
 **标签写进代码围栏不会生效为"示例"，而会真的被执行。** 渲染器的标签解析不识别 ``` 围栏。要展示标签语法，用行内代码（`` `<!-- callout -->` ``），或把文件当 RAW 读。
+
+## 更新已发布文档：分支 + PR + 自动合并
+
+更新已推送到 GitHub 的仓库时，**不要直接在默认分支上改**。默认分支名以仓库 `AGENTS.md` 为准（`nahyuw/knowledge-base` 是 `main`，不是 `master`）。
+
+顺序不能反：**先取最新基线、开分支，再改文件**。
+
+1. 建分支：`git fetch origin && git switch -c <type>/<slug> origin/<base>`
+2. 改文档，跑仓库要求的索引、校验和 lint
+3. 提交并推送分支：`git add <文件> && git commit -m "docs(resources): ..." && git push -u origin HEAD`
+4. 用 `gh api`（仓库有 `scripts/pr_merge.py` 就优先用）建 PR 并 merge；`base` 用仓库真实默认分支
+5. 合并后回默认分支、删除临时分支
+
+**多个窗口/会话同时更新时，不要共用 `~/.dsh-doc-vault/repos/` 里的克隆。** 共享克隆只读，每个更新用独立 `git worktree` 或临时 clone，分支名带主题和日期。否则另一个会话或后台轮询的 `reset --hard` 会清掉未提交改动，直推 `main` 还会互相 non-fast-forward。
+
+完整规则见 `references/git-workflow.md`：worktree 命令、直接改 main 的四个问题、冲突后的 rebase 重试、Access Token 并发、插件「修订」的串行锁，以及 Deploy Key 直推模式的并发风险。
 
 ## 交付前自查
 

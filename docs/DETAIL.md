@@ -25,7 +25,7 @@
 ### GitHub 仓库
 
 填仓库地址（可以直接粘贴浏览器 URL，`.../tree/main` 也能识别）。公开和私有合并成这一种模式，
-认证用 Deploy Key，详见下方「仓库模式」。
+认证默认用 Access Token（也可切回 Deploy Key），详见下方「仓库模式」。
 
 ### Frontmatter
 
@@ -44,7 +44,7 @@ Site 模式的章节头已经显示了标题，卡片里就不重复；Markdown 
 
 | 设置 | 行为 |
 | --- | --- |
-| 关闭 | 只在点刷新 / 同步时联网 |
+| 关闭 | 只在点刷新图标时联网 |
 | 10 / 30 / 60 / 120 秒 | 每隔这么久问一次远端 head |
 
 一次轮询只做一件事：`git ls-remote <repo> <branch>`，拿到远端 head 与本机
@@ -56,21 +56,21 @@ Site 模式的章节头已经显示了标题，卡片里就不重复；Markdown 
 远端每小时收到的只是「一次 SSH 连接」，量级和打开一次网页相同；仓库再大也不会
 多传对象。`/tree` 里的 `generation` 变化时页面才重载当前文档。
 
+仓库更新、定时轮询、修订后刷新和手动刷新都不会清空当前文档：扫描/checkout 的短暂
+空窗只更新目录树，不重置 `view.file`；只有显式切换来源才清空，显式打开文件失败才
+显示错误。自动重载文件失败时保留旧内容，避免更新把读者踢回空白页。
+
 ### 同步前先判重
 
-点「同步仓库」时（以及后台轮询时）先问一句「远端有没有新提交」，**不下载任何对象**：
+点右上角刷新图标时（以及后台轮询时）先问一句「远端有没有新提交」，**不下载任何对象**：
 
-| 通道 | 代价 | 何时用 |
-| --- | --- | --- |
-| `gh api repos/{owner}/{repo}/commits/{branch}` | 一次 HTTPS，约 1s | 本机 gh 已登录 |
-| `git ls-remote <url> <branch>` | 一次引用通告，但要走 SSH 握手，约 4s | 没有 gh，或 API 失败 |
-
-拿到的 sha 与本机 `git rev-parse HEAD` 比：
+每个 tick 只跑一次 `git ls-remote <url> <branch>`；URL 与凭据跟随当前认证方式（token 走
+HTTPS，Deploy Key 走 SSH）。拿到的 sha 与本机 `git rev-parse HEAD` 比：
 
 - **相同** → `up-to-date`，直接跳过 fetch（实测 0.9s，对比 fetch 的 4.7s）
 - **不同** → 照旧 `fetch --depth 1` + `reset --hard`
 
-`gh auth status` 的结果缓存 60 秒，一次同步里不再重复问。同步结果带回
+`gh auth status` 的结果缓存 60 秒，Deploy Key 回退通道不会每个 tick 都问一次。同步结果带回
 `action` / `commit` / `via`，页面右上角显示当前提交短哈希，同步后提示
 「已是最新」或「已更新」。
 
@@ -118,6 +118,18 @@ Site 模式的章节头已经显示了标题，卡片里就不重复；Markdown 
 
 空状态（还没打开文档时）在内容区**正中**显示。
 
+### 新建文档
+
+点击目录打开选择器，选择器右上角有一个蓝底白加号，点开后是新建文档弹窗：
+
+- 只有一个写作要求输入框；文件名和标题由模型生成，客户端不传 `name`/`title`。
+- 弹窗里的「模型（可选）」折叠区默认跟随当前模型；展开后可以为这一次创建单独指定模型，不影响解释/修订的共享选择。
+- Host 读取插件包内的 `.agents/skills/doc-vault-markdown/`（`SKILL.md` 与 templates/references）和当前文档库根目录的 `README.md`（如有），要求模型按 `<<<META>>>`（`name`、`title`）和 `<<<DOC>>>` 格式输出。
+- 文件名会规范成英文小写 kebab-case；如果重名自动加 `-2`、`-3` 后缀。文档必须有一级标题和闭合的 frontmatter，否则会带着失败原因重试一次。
+- 只读模式（`auth: none`）不显示入口，服务端返回 403；只能在当前文档库内创建。
+- 创建只写文件，不自动 git commit、不重建索引；创建完成后会自动刷新：仓库模式拉取 `main` 并重扫，本地目录只重扫；需要提交时再走仓库流程。
+- 创建和刷新都不会改变分支；如果本地 clone 因历史失败停在临时分支，下一次刷新会强制切回 `main`。
+
 ### 当前文档的位置
 
 页面头部显示**默认目录名**，后面跟**从默认目录到当前文档的相对路径**：
@@ -134,10 +146,10 @@ Site 模式的章节头已经显示了标题，卡片里就不重复；Markdown 
 | 内容 | 生命周期 |
 |---|---|
 | 打开过的目录 | 写进配置，**重启后仍在** |
-| 当前打开的文档 | 模块级状态，切换面板不丢，**重启 DSH 后清空** |
+| 当前打开的文档 | 模块级状态 + `localStorage`，切换面板、插件热重载和重启 DSH 后都会尝试恢复；文件不在当前来源时回退到目录选择 |
 | 阅读位置（滚动） | 同上，切回来停在原处 |
 
-没有打开的文档时，进入页面会自动弹出目录选择框。
+没有打开的文档时，进入页面会自动弹出目录选择框。Host 启动扫描期间树可能是空的，恢复逻辑会短暂重试，不会把「扫描中」误判成文件已删除。
 
 ### 刷新方式
 
@@ -145,8 +157,8 @@ Site 模式的章节头已经显示了标题，卡片里就不重复；Markdown 
 
 | 操作 | 效果 |
 |---|---|
-| 目录弹窗里的 `⟳` | 重新读取当前列 |
-| 页面右上角「同步仓库」 | 仅仓库模式：`git fetch` + `reset --hard`，然后重扫 |
+| 目录弹窗右上角 `⟳` | 仓库模式：拉取 `main` + 重扫 + 重新读取当前列；本地目录：只重扫并重新读取当前列 |
+| 页面右上角 `⟳` | 仓库模式：拉取 `main` + 重扫；本地目录：只重扫 |
 
 ### 三种查看方式
 
@@ -223,17 +235,28 @@ Site 模式以「不低于教程网页」为准，而不是逐字节照抄：
 
 ### 仓库模式（GitHub Repo）
 
-公开仓库和私有仓库合并成一种模式：填仓库地址即可，认证用本机生成的 **Deploy Key**，不需要把
+公开仓库和私有仓库合并成一种模式：填仓库地址即可。认证默认用 **Access Token**：
 
-首次使用时 Host 在 `~/.dsh-doc-vault/keys/id_ed25519` 生成 ed25519 密钥对：
+- 在设置页粘贴 token 后**立即保存**到 `~/.dsh-doc-vault/token`（0600），不做校验；
+  配置里只保留 `repo.auth`，页面只显示 `github_pat_…abcd` 这样的掩码。token 是否有效、能否读写，
+  统一放到「测试连通性」里检查（`/user`、仓库 `permissions.push`、`ls-remote`）
+- 所有 git 操作走 HTTPS，token 放进 `http.extraheader` 而不是 URL，避免出现在
+  `git remote -v`、reflog 和报错文本里
+- 创建 PR 与合并直接调 REST API（`POST /repos/{owner}/{repo}/pulls`、
+  `PUT /repos/{owner}/{repo}/pulls/{n}/merge`），不依赖本机 `gh`
+- 细粒度 token 只授权这一个仓库即可：**Contents 读写 + Pull requests 读写**，
+  Metadata 会自动是只读；经典 token 需要 `repo` scope，等于整个账号的私有库权限
 
-- **私钥不出本机**，也不经过页面
-- 页面只显示**公钥指纹**和「复制公钥」，不展示密钥明文
-- 仓库是私有的、或者需要写入时，把公钥加到仓库的 `Settings → Deploy keys`；
-  需要写入还要勾选 `Allow write access`
+也可以切回 **Deploy Key**：首次使用时 Host 在 `~/.dsh-doc-vault/keys/id_ed25519` 生成
+ed25519 密钥对，私钥不出本机，页面只显示公钥指纹和「复制公钥」；仓库是私有的、或者需要写入时，
+把公钥加到仓库的 `Settings → Deploy keys`，需要写入还要勾选 `Allow write access`。该模式没有
+PR 步骤，修订会直接提交并推送到 `main`。这一模式下
+git 走 SSH，写入直接推送到 `main`，不创建 PR。
 
-同步优先走 SSH + Deploy Key。如果 Deploy Key 还没配好、但本机 `gh` 已登录，就会**自动回退到
-gh 的凭据通道**，这样已有的环境不会因为换认证方式而突然读不到文档。
+旧配置（没有 `repo.auth`）按 Deploy Key 处理；Deploy Key 没配好但本机 `gh` 已登录时，读取会继续回退到
+gh 的凭据通道，这样已有的环境不会因为换认证方式而突然读不到文档。选择 Access Token 但没有保存
+Token 时，读取暂用 Deploy Key，**写入会被拒绝**（避免悄悄回退成直接推送 main），提示先保存或切回
+Deploy Key。
 
 ### 连通性检测
 
@@ -242,15 +265,22 @@ gh 的凭据通道**，这样已有的环境不会因为换认证方式而突然
 | 项 | 判断方式 |
 | --- | --- |
 | git | `git --version` |
-| gh | `gh --version` + `gh auth status`（含登录账号） |
-| 读取 | `git ls-remote`（只问远端引用，不下载）；读不通时再看 `gh api repos/...` |
-| 写入 | 本地克隆上 `git push --dry-run`（**不真正推送**）；没有 git 通道时读 `gh api .permissions.push` |
+| 认证 | token 模式：`GET /user` 取账号、`GET /repos/{owner}/{repo}` 的 `permissions.push`；Deploy Key 模式显示指纹 |
+| gh | 仅 Deploy Key 模式显示：`gh --version` + `gh auth token` + `gh api user`（结果缓存 5 分钟，避免 `gh auth status` 每次走网络） |
+| API | token 模式：`GET /repos/{owner}/{repo}`，确认仓库可读、有写权限 |
+| PR | token 模式：`GET /repos/{owner}/{repo}/pulls?per_page=1`，确认 Pull requests 可访问 |
+| 读取 | `git ls-remote`（只问远端引用，不下载）；按当前凭据通道走 HTTPS 或 SSH |
+| 写入 | 本地克隆上 `git push --dry-run`（**不真正推送**） |
 
-失败信息给的是可操作的原因，例如「Deploy Key 无法读取该仓库：请把公钥加到仓库的 Deploy keys」，
-或者「这个 Deploy Key 没有写权限：需要勾选 Allow write access」。
+失败信息给的是可操作的原因，例如「Token 无效或已过期，请重新生成后保存」、
+「Token 缺少所需权限（细粒度 token 需要 Contents 读写、Pull requests 读写）」，
+Deploy Key 模式下则是「请把公钥加到仓库的 Deploy keys」「需要勾选 Allow write access」。
 
 结果整块着色，不弹「测试失败」：**读不通标红**、**能读不能写标蓝**（只读 Deploy Key 是正常状态，
-不是错误）、**都能标绿**。没测试之前不显示任何说明文字。
+不是错误）、**都能标绿**。没测试之前显示红色的「未通过连通性测试」。
+
+速度上：Token 模式把 `ls-remote` 与三个 REST 调用并发，Token 有写权限时不再克隆做 dry-run；
+Token 模式没有 Token 时直接返回「保存后再测试」；SSH 通道复用连接；同一配置的检测结果缓存 15 秒。
 
 ## 设置面板
 
@@ -301,7 +331,30 @@ gh 的凭据通道**，这样已有的环境不会因为换认证方式而突然
 ### 页面右上角
 
 - **HTML** / **Markdown** / **RAW** 三态切换
-- **同步仓库**：只在仓库模式下出现
+- **刷新**：仓库模式拉取 `main` 并重扫，本地目录只重扫；修订/新建文档完成后自动执行
+- **修订**：打开文档后出现，输入要求，生成 diff 预览，确认后提交
+
+### 划词解释
+
+只在 **Site** 模式生效。选中正文后右键，会在选区旁弹出「解释 / 修订 / 复制」菜单；点「解释」后打开弹窗，把以下内容发给当前选择的模型（默认是 profile 的默认模型）：
+
+- 选中的文字；
+- 所在章节的标题；
+- 当前阅读区可见文本（截断到 12000 字）。
+
+回复通过 SSE 流式显示，先给结论再分点解释；弹窗关闭或组件卸载会中止请求。Markdown / RAW 模式不接管右键，保留浏览器原生的选择与复制行为。
+
+### 修订与提交
+
+右上角「修订」打开弹窗：
+
+1. 在底部选模型（默认是当前 profile 的默认模型，解释也共用这个选择）并输入要求；从划词右键「修订」打开时，选中文字会作为引用随请求发送，输入框从空开始；模型按文档站规则（frontmatter 六字段、`#` / `##` 结构、自定义标签、保留具体事实、不写修改记录）生成完整修订稿；
+2. 服务端校验 frontmatter 字段集合、章节标题和「修改记录」章节，并用 `git diff --no-index` 生成 unified diff；
+3. 弹窗展示 diff，确认后才写入文件；
+4. 仓库模式从 `main` checkout 临时分支，写文件、运行 `scripts/build_index.py`（如果存在），只提交文档与生成索引；token 模式推 `docs/revise-*` 分支后调 GitHub REST 创建 PR 并自动 merge；Deploy Key 模式直接在 `main` 上提交并推送，不创建 PR（推送失败会把提交备份到本地 `docs/backup-*` 分支）。**除提交过程外，本地 clone 必须停在 `main`**：成功、失败或异常都会在 `finally` 中切回 `main`；下次刷新也会强制切回；
+5. 本地目录模式写入后，如果目录是 git 仓库就在当前分支提交；不是 git 仓库则只更新文件。
+
+修订稿在内存里保留 30 分钟；确认时会重新读取文件并比对内容哈希，预览后文件被改动会返回 409。修订过程中后台轮询会跳过同步，避免 `reset --hard` 覆盖正在写的内容。
 
 ## 手动配置
 
@@ -330,7 +383,7 @@ gh 的凭据通道**，这样已有的环境不会因为换认证方式而突然
 - 自动跳过 `node_modules`、`.git`、`dist`、`build`、`target` 等目录，以及所有以 `.` 开头的条目。
 - 单目录最多 5000 个文件、12 层深度；达到上限时页面标注「已截断」。
 - 读路由以 `auth: 'anonymous'` 注册：只读、只绑回环地址、不返回 CORS 头，跨源页面读不到内容。
-- 写路由（`POST /config`、`POST /clone`）额外要求 `x-mdb-write: 1` 请求头，跨源页面设置该头会触发预检，而本路由不响应预检，因此跨源无法写入。
+- 写路由（`POST /config`、`POST /sync`、`POST /explain`、`POST /revise`、`POST /revise/commit`）额外要求 `x-mdb-write: 1` 请求头，跨源页面设置该头会触发预检，而本路由不响应预检，因此跨源无法写入。
 - GitHub 克隆只接受 `github.com` 的 HTTPS 或 SSH 地址，走 `git clone --depth 1`。
 
 ## 已知限制
@@ -338,4 +391,7 @@ gh 的凭据通道**，这样已有的环境不会因为换认证方式而突然
 - 渲染器是插件内置的轻量实现，覆盖标题、段落、列表、表格、代码块、引用、链接、图片、粗体/斜体/删除线。不支持脚注、数学公式、Mermaid 或内联 HTML。
 - 相对路径图片不会解析（没有静态文件服务）。
 - 目录变化依赖轮询，没有文件系统监听。
-- 认证由插件自己管（Deploy Key），不依赖本机 git 的全局凭据；`gh` 已登录时会作为回退通道。
+- 认证由插件自己管（默认 Access Token，存本机 0600 文件；可切回 Deploy Key），不依赖本机 git 的全局凭据。
+- 划词解释只接 Site 模式的选区；Markdown / RAW 模式保持浏览器原生右键。
+- 两个 AI 功能共用修订弹窗底部的模型选择；首次进入默认 profile 的默认模型，选择存在浏览器 `localStorage`。不同 provider 的速率限制、上下文窗口或按会话路由要求会原样显示在弹窗里。
+- 修订的写入方式随认证方式变化：Access Token 模式提 PR 并自动合并；Deploy Key 模式直接推送到 `main`，要求该分支可写。提交结束和每次刷新都会把本地 clone 强制切回 `main`。

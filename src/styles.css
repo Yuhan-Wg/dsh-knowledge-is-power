@@ -177,6 +177,12 @@
 .kb-outline-count {
   font-size: 11px; color: var(--fg-3);
 }
+.kb-outline-hint {
+  font-size: 10.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  opacity: 0.85;
+}
 .kb-outline-body { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 24px; }
 
 .kb-outline-group { margin-bottom: 3px; }
@@ -411,6 +417,10 @@
   border-color: var(--fg-3);
 }
 .kb-icon-btn[disabled] { opacity: .35; cursor: default; }
+.kb-spin-glyph {
+  display: inline-block;
+  animation: kb-spin 0.9s linear infinite;
+}
 
 .kb-cols { display: flex; flex: 1; min-height: 0; overflow-x: auto; overflow-y: hidden; }
 .kb-col {
@@ -475,13 +485,6 @@
   font-weight: 600;
 }
 
-/* Token row: an action link above the guidance, both in the note line. */
-.kb-token-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .kb-inline-link {
   font-size: 12px;
   line-height: 18px;
@@ -491,6 +494,68 @@
 
 .kb-inline-link:hover { text-decoration: underline; text-underline-offset: 2px; }
 
+/* Token state under the field: quiet when empty, green once stored. */
+.kb-token-state {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-3);
+}
+
+.kb-token-state.kb-token-ok { color: var(--dsw-alias-state-success-primary); }
+
+/* One-time instructions stay collapsed behind a quiet link so the settings
+   rows keep their rhythm; opened on first run by the component. */
+.kb-help { margin: -8px 0 16px; }
+
+.kb-help-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-business-primary);
+  cursor: pointer;
+}
+
+.kb-help-toggle:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+.kb-help-body { margin-top: 6px; }
+
+.kb-help-intro {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--fg-2);
+}
+
+.kb-help-list {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--fg-2);
+}
+
+.kb-help-list li { margin: 0 0 4px; }
+
+.kb-help-note {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-3);
+}
+
+/* Token feedback sits under the field, not at the bottom of the section. */
+.kb-token-status { display: flex; flex-direction: column; gap: 2px; }
+
+.kb-token-msg { font-size: 12px; line-height: 18px; }
+
+.kb-token-msg[data-kind="error"] { color: var(--dsw-alias-state-error-primary, #d4473c); }
+.kb-token-msg[data-kind="ok"] { color: var(--dsw-alias-state-success-primary); }
+.kb-token-msg[data-kind="notice"] { color: var(--dsw-alias-label-tertiary); }
+
+/* A destructive button only after the first click armed it. */
 /* ---------------- document frontmatter ----------------
    Metadata that used to be invisible or spilled into the body as raw YAML. */
 .kb-meta {
@@ -574,8 +639,16 @@
   white-space: nowrap;
 }
 
+/* Shown until the probe runs: red, on the same row as the test button. */
+.kb-check-warn {
+  color: var(--dsw-alias-state-error-primary, #d4473c);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
 /* Connectivity results: one line per probe, tinted as a whole.
-   Red = cannot read, blue = read-only key, green = read and write. */
+   Red = cannot read, amber = partial, green = read and write. */
 .kb-check {
   display: flex;
   flex-direction: column;
@@ -600,6 +673,7 @@
 .kb-check-text { opacity: 0.82; }
 
 .kb-check[data-tone="good"] { color: var(--dsw-alias-state-success-primary); }
+.kb-check[data-tone="warn"] { color: var(--warn); }
 .kb-check[data-tone="readonly"] { color: var(--dsw-alias-state-business-primary); }
 .kb-check[data-tone="blocked"] { color: var(--dsw-alias-state-danger-label); }
 
@@ -751,6 +825,7 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .kb-row-title {
@@ -804,7 +879,29 @@
 /* A path is long, so it gets more room than a URL, but not the whole row. */
 .kb-path { width: 340px; }
 .kb-repo { width: 340px; }
-.kb-token-input { width: 340px; }
+.kb-token-input {
+  width: 340px;
+  max-width: 100%;
+  flex: 1 1 200px;
+  min-width: 140px;
+}
+
+/* Status on the left, buttons on the right, below the input line. */
+.kb-token-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Read-only mode note under the auth row. */
+.kb-readonly {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-business-primary);
+}
 
 /* Secondary buttons: a transparent fill with a hairline outline. */
 .kb-btn {
@@ -854,5 +951,387 @@
 .kb-msg[data-kind="ok"] { color: var(--dsw-alias-state-success-primary); }
 /* "Fill this in first" is a status, not a success. */
 .kb-msg[data-kind="notice"] { color: var(--dsw-alias-label-tertiary); }
+
+/* ---------------- AI dialogs ---------------- */
+.kb-revise-btn {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-2);
+  border-color: var(--accent-line);
+  background: var(--accent-dim);
+  font-weight: 600;
+}
+.kb-revise-btn:hover:not([disabled]) {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.kb-revise-glyph {
+  margin-right: 5px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.kb-modal-narrow {
+  width: min(760px, 100%);
+  height: auto;
+  max-height: min(84vh, 800px);
+}
+
+.kb-explain,
+.kb-revise-form,
+.kb-revise-preview,
+.kb-revise-result {
+  padding: 16px 18px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.kb-explain {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kb-explain-quote {
+  margin: 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent-line);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--accent-dim);
+  color: var(--fg-1);
+  font-size: 13.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.kb-explain-body {
+  max-height: 52vh;
+  overflow-y: auto;
+  color: var(--fg-1);
+  font-size: 14.5px;
+  line-height: 1.8;
+}
+.kb-explain-body > :first-child { margin-top: 0; }
+.kb-explain-body > :last-child { margin-bottom: 0; }
+.kb-explain-body p { margin: 0 0 10px; }
+.kb-explain-body ul,
+.kb-explain-body ol { margin: 0 0 10px; padding-left: 1.35em; }
+.kb-explain-body li { margin: 2px 0; }
+.kb-explain-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-2);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+.kb-explain-body pre {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--bg-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  overflow-x: auto;
+}
+.kb-explain-body pre code { padding: 0; background: none; }
+
+.kb-loading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 16px 0;
+  color: var(--fg-2);
+  font-size: 13.5px;
+}
+.kb-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--bg-4);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: kb-spin 0.8s linear infinite;
+}
+@keyframes kb-spin { to { transform: rotate(360deg); } }
+
+.kb-ctxmenu {
+  position: fixed;
+  z-index: 95;
+  min-width: 144px;
+  padding: 5px;
+  border: 1px solid var(--bg-4);
+  border-radius: 10px;
+  background: var(--bg-1);
+  box-shadow: var(--shadow-lift);
+  animation: kb-pop 0.12s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.kb-ctxmenu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--fg-0);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.kb-ctxmenu-item:hover {
+  background: var(--accent-dim);
+  color: var(--accent-2);
+}
+.kb-ctxmenu-icon {
+  color: var(--accent);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.kb-revise-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kb-revise-selection-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.kb-revise-selection-label {
+  color: var(--fg-2);
+  font-size: 11.5px;
+}
+.kb-revise-selection {
+  max-height: 84px;
+  margin: 0;
+}
+.kb-model-label {
+  color: var(--fg-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.kb-model-select {
+  height: 30px;
+  max-width: 220px;
+  padding: 0 8px;
+  border: 1px solid var(--bg-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-1);
+  color: var(--fg-0);
+  font: inherit;
+  font-size: 12.5px;
+}
+.kb-model-current {
+  max-width: 200px;
+  overflow: hidden;
+  color: var(--fg-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* ---------------- new document ---------------- */
+.kb-newdoc-plus-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  font: inherit;
+  font-size: 19px;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.kb-newdoc-plus-btn:hover { background: #1d4ed8; }
+.kb-newdoc-plus-btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+.kb-newdoc-modal {
+  width: min(620px, calc(100vw - 32px));
+  max-width: 620px;
+}
+.kb-newdoc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+}
+.kb-newdoc-input { min-height: 120px; }
+.kb-newdoc-hint {
+  color: var(--fg-3);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.kb-newdoc-model {
+  border-top: 1px dashed var(--bg-4);
+  padding-top: 8px;
+}
+.kb-newdoc-model summary {
+  color: var(--fg-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.kb-newdoc-model .kb-model-select {
+  display: block;
+  width: 100%;
+  max-width: 380px;
+  margin-top: 7px;
+}
+
+.kb-revise-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 132px;
+  padding: 11px 13px;
+  border: 1px solid var(--bg-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-1);
+  color: var(--fg-0);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.7;
+  resize: vertical;
+}
+.kb-revise-input:focus {
+  outline: none;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+.kb-revise-input:disabled { opacity: 0.6; }
+.kb-revise-hint {
+  color: var(--fg-2);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.kb-revise-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kb-revise-plan {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-dim);
+  color: var(--fg-1);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.kb-revise-stats {
+  display: flex;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.kb-revise-add { color: var(--ok); }
+.kb-revise-del { color: var(--danger); }
+.kb-revise-empty {
+  padding: 22px 0;
+  color: var(--fg-2);
+  font-size: 13px;
+}
+.kb-diff {
+  max-height: 42vh;
+  overflow: auto;
+  padding: 8px 0;
+  border: 1px solid var(--bg-4);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.kb-diff-line {
+  padding: 0 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.kb-diff-line[data-kind="add"] {
+  background: var(--ok-dim);
+  color: var(--ok);
+}
+.kb-diff-line[data-kind="del"] {
+  background: var(--danger-dim);
+  color: var(--danger);
+}
+.kb-diff-line[data-kind="hunk"] {
+  background: var(--accent-dim);
+  color: var(--accent-2);
+}
+.kb-diff-line[data-kind="meta"] { color: var(--fg-3); }
+.kb-diff-more {
+  padding: 4px 12px;
+  color: var(--fg-3);
+}
+.kb-revise-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--fg-1);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.kb-revise-link {
+  color: var(--accent-2);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+
+/* The settings-page .kb-btn rule later in this file has the same specificity
+   and used to repaint .kb-btn-primary as a secondary button. Restate it with
+   higher specificity so the primary action stays visually primary. */
+.kb-btn.kb-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+.kb-btn.kb-btn-primary:hover:not([disabled]) {
+  color: #fff;
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+}
+
+.kb-revise-result > div[data-kind="ok"] { color: var(--ok); }
+.kb-revise-result > div[data-kind="warn"] { color: var(--warn); }
+.kb-revise-result > div[data-kind="error"] { color: var(--danger); }
+.kb-revise-warning {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-dim);
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+@media (max-width: 980px) {
+  .kb-head { gap: 8px; padding: 0 12px; }
+  .kb-crumb-file { display: none; }
+  .kb-sync-note { display: none; }
+  .kb-folder-name { max-width: 150px; }
+  .kb-btn { padding: 0 10px; }
+  .kb-seg-item { padding: 0 9px; }
+}
+
+@media (max-width: 760px) {
+  .kb-folder-name { max-width: 96px; }
+  .kb-commit { display: none; }
+  .kb-revise-btn { padding: 0 8px; }
+  .kb-seg-item { padding: 0 7px; }
+  .kb-model-select { max-width: 150px; }
+  .kb-model-current { display: none; }
+}
 
 /*__COMPONENT_CSS__*/
