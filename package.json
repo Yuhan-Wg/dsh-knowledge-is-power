@@ -1,7 +1,7 @@
 {
   "name": "dsh-knowledge-is-power",
-  "version": "1.0.0",
-  "description": "A DSH plugin that turns Markdown documents into a browsable, tutorial-style knowledge base: local folders or GitHub repos, custom tags, and a three-mode reader.",
+  "version": "1.1.0",
+  "description": "Browse Markdown from a local folder or GitHub repository, with a chapter outline, tutorial tags, frontmatter header, full native Markdown syntax, and HTML / Markdown / RAW views.",
   "type": "module",
   "license": "MIT",
   "keywords": [

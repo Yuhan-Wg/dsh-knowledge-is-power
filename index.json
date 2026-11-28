@@ -11,15 +11,24 @@
   "metadata": {
     "categories": {
       "knowledge": {
-        "title": { "en": "Knowledge", "zh": "知识管理" }
+        "title": {
+          "en": "Knowledge",
+          "zh": "知识管理"
+        }
       }
     },
     "labels": {
       "markdown": {
-        "title": { "en": "Markdown", "zh": "Markdown" }
+        "title": {
+          "en": "Markdown",
+          "zh": "Markdown"
+        }
       },
       "reader": {
-        "title": { "en": "Reader", "zh": "阅读器" }
+        "title": {
+          "en": "Reader",
+          "zh": "阅读器"
+        }
       }
     }
   },
@@ -31,8 +40,8 @@
         "zh": "知识力量"
       },
       "description": {
-        "en": "Browse Markdown documents from a local folder or a GitHub repository, with a chapter outline, custom tutorial tags, and HTML / Markdown / RAW views.",
-        "zh": "关联本地目录或 GitHub 仓库，按章节目录浏览其中的 Markdown 文档，支持教程标签与 HTML / Markdown / RAW 三种阅读方式。"
+        "en": "Browse Markdown from a local folder or GitHub repository with a chapter outline, tutorial tags, a frontmatter header, full native Markdown syntax, and HTML / Markdown / RAW views.",
+        "zh": "关联本地目录或 GitHub 仓库，按章节目录浏览其中的 Markdown 文档。支持教程标签、frontmatter 元数据头部、Markdown 原生语法全覆盖，以及 HTML / Markdown / RAW 三种阅读方式。"
       },
       "author": "Yuhan-Wg",
       "homepage": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
@@ -41,17 +50,25 @@
       },
       "metadata": {
         "category": "knowledge",
-        "keywords": ["markdown", "knowledge-base", "documentation", "tutorial"],
-        "labels": ["markdown", "reader"]
+        "keywords": [
+          "markdown",
+          "knowledge-base",
+          "documentation",
+          "tutorial"
+        ],
+        "labels": [
+          "markdown",
+          "reader"
+        ]
       },
       "versions": [
         {
-          "version": "1.0.0",
+          "version": "1.1.0",
           "publishTimestamp": 1764288000,
           "source": {
             "type": "git",
             "url": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
-            "commit": "5ef27bbe8c1dc75c8e9f04c3945bcbb5d09b55db"
+            "commit": "dcc0a0aae0f01d577a80d6238d518aa936762ede"
           },
           "engines": {
             "dsh": ">=0.2.0"
