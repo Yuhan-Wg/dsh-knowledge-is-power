@@ -1,7 +1,7 @@
 ---
 name: knowledge-is-power-markdown
 description: >-
-  为「知识力量」（dsh-knowledge-is-power）插件编写、改写、校对 Markdown 文档。这个插件把 Markdown 渲染成教程风格的阅读页，提供按 # / ## 生成的章节导航、以及 hero / stats / toc / callout / figure / quiz / cards 等自定义组件标签。当用户要求写一份给知识力量看的文档、要求文档带章节导航或教程风格组件、或反馈"渲染不对/组件没出来/目录多了一层"时使用。
+  为「知识力量」（dsh-doc-vault）插件编写、改写、校对 Markdown 文档。这个插件把 Markdown 渲染成教程风格的阅读页，提供按 # / ## 生成的章节导航、以及 hero / stats / toc / callout / figure / quiz / cards 等自定义组件标签。当用户要求写一份给知识力量看的文档、要求文档带章节导航或教程风格组件、或反馈"渲染不对/组件没出来/目录多了一层"时使用。
 whenToUse: >-
   用户要写或改一份会被「知识力量」渲染的 Markdown（教程、手册、知识库、说明文档），或要求加入提示框、架构图谱、自测题、统计行、卡片组等组件时。
 ---

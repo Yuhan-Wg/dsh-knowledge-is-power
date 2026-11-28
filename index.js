@@ -3,12 +3,12 @@
  *
  * Scans a local directory or a GitHub repository for Markdown files and serves
  * them to the panel. Repository access uses a Deploy Key generated here on
- * first use: the private half stays in ~/.dsh-knowledge-is-power/keys and never
+ * first use: the private half stays in ~/.dsh-doc-vault/keys and never
  * leaves the machine, and the public half is copied into the repository's
  * Deploy keys by the user. That keeps credentials out of the URL and out of the
  * page.
  *
- * Routes (all under /knowledge-is-power):
+ * Routes (all under /doc-vault):
  *   GET  /tree            the scanned file list
  *   GET  /file?path=      one document
  *   GET  /config          mode, settings, deploy key presence
@@ -27,7 +27,7 @@ import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
 
-const ROUTE_PREFIX = '/knowledge-is-power'
+const ROUTE_PREFIX = '/doc-vault'
 const MARKDOWN_EXT = /\.(md|markdown|mdx)$/i
 const SKIP_DIRS = new Set([
   'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out',
@@ -41,7 +41,11 @@ const MAX_FILES = 5000
 const MAX_DEPTH = 12
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const WRITE_HEADER = 'x-mdb-write'
-const KEY_DIR = join(homedir(), '.dsh-knowledge-is-power', 'keys')
+// Everything the plugin keeps on disk lives here: the generated key and the
+// repository clones. The directory was named after the plugin's old name.
+const DATA_DIR = join(homedir(), '.dsh-doc-vault')
+const LEGACY_DATA_DIR = join(homedir(), '.dsh-knowledge-is-power')
+const KEY_DIR = join(DATA_DIR, 'keys')
 const KEY_PATH = join(KEY_DIR, 'id_ed25519')
 
 const MODES = ['local', 'repo']
@@ -66,7 +70,7 @@ async function deployKey() {
   if (!present) {
     await execFileAsync(
       'ssh-keygen',
-      ['-t', 'ed25519', '-N', '', '-C', 'dsh-knowledge-is-power', '-f', KEY_PATH],
+      ['-t', 'ed25519', '-N', '', '-C', 'dsh-doc-vault', '-f', KEY_PATH],
       { timeout: 30000 },
     )
     try {
@@ -194,7 +198,7 @@ function activeRoot(settings) {
   return {
     mode: 'repo',
     name: `${parsed.owner}/${parsed.repo}`,
-    path: join(homedir(), '.dsh-knowledge-is-power', 'repos', parsed.slug),
+    path: join(homedir(), '.dsh-doc-vault', 'repos', parsed.slug),
     // SSH, so the Deploy Key is what authenticates; no secret in the URL.
     repo: parsed.ssh,
     owner: parsed.owner,
@@ -289,6 +293,30 @@ function isInside(rootPath, target) {
 }
 
 export const inject = ['webServer']
+
+/**
+ * The plugin used to keep its data in `~/.dsh-knowledge-is-power`. Move it once
+ * so an existing key and clone keep working instead of being regenerated.
+ */
+async function migrateDataDir() {
+  try {
+    await fs.stat(DATA_DIR)
+    return
+  } catch {
+    // no new directory yet
+  }
+  try {
+    await fs.stat(LEGACY_DATA_DIR)
+  } catch {
+    return
+  }
+  try {
+    await fs.rename(LEGACY_DATA_DIR, DATA_DIR)
+    console.log('[doc-vault] moved data from', LEGACY_DATA_DIR, 'to', DATA_DIR)
+  } catch (error) {
+    console.warn('[doc-vault] could not move', LEGACY_DATA_DIR, error && error.message)
+  }
+}
 
 export function apply(ctx, initialConfig) {
   let settings = readSettings(initialConfig)
@@ -428,7 +456,7 @@ export function apply(ctx, initialConfig) {
           return { action: 'updated', commit: after ? after.commit : null, via: channel.name }
         }
 
-        await fs.mkdir(join(homedir(), '.dsh-knowledge-is-power', 'repos'), { recursive: true })
+        await fs.mkdir(join(homedir(), '.dsh-doc-vault', 'repos'), { recursive: true })
         await execFileAsync('git', ['clone', '--depth', '1', channel.url, dest], {
           env: channel.env,
           timeout: GIT_TIMEOUT,
@@ -493,7 +521,9 @@ export function apply(ctx, initialConfig) {
 
   // Nothing is rescanned on a timer. The list changes only on an explicit
   // request: the page's 刷新 button, saving the configuration, or a sync.
-  void scan()
+  // Before the first scan: an older install's clone and key live in the old
+  // directory, and the scan would otherwise report a missing root.
+  void migrateDataDir().then(() => scan())
 
   /** Clone or update the active repository; a local directory needs no sync. */
   async function syncActive(options) {
@@ -713,7 +743,7 @@ export function apply(ctx, initialConfig) {
       hasClone = false
     }
     if (!hasClone) {
-      await fs.mkdir(join(homedir(), '.dsh-knowledge-is-power', 'repos'), { recursive: true })
+      await fs.mkdir(join(homedir(), '.dsh-doc-vault', 'repos'), { recursive: true })
       const clone = await probe('git', ['clone', '--depth', '1', root.repo, dest], { env })
       if (!clone.ok) {
         result.write = {
@@ -773,7 +803,7 @@ export function apply(ctx, initialConfig) {
       active: root
         ? { mode: root.mode, name: root.name, path: root.path, repo: root.repo || null }
         : null,
-      reposDir: join(homedir(), '.dsh-knowledge-is-power', 'repos'),
+      reposDir: join(homedir(), '.dsh-doc-vault', 'repos'),
     }
   }
 

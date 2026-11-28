@@ -3,7 +3,22 @@
 这个仓库同时是**插件源码**和**它自己的插件索引**，所以每次发版要做两件事：把代码推上去，
 再把 `index.json` 指到那个提交。
 
-一条命令能做完，但先看清楚它在做什么。
+## 发版必须由人发起
+
+**改 `index.json` 是一个需要明确指示的动作，不要顺手做。** 包括：改 `version` /
+`source.commit` / `publishTimestamp`、运行 `./release.sh`、改 `package.json` 的 `version`
+（它必须与索引一致）。
+
+「提交代码」和「发版」是两件事：
+
+| 动作 | 影响 |
+| --- | --- |
+| 提交并推送代码 | 仓库更新，**已发布版本不变**，装到的人还是旧提交 |
+| 发版（改索引） | 市场里的版本号 + 安装目标一起变，对所有人生效 |
+
+所以平时改完功能，正常提交推送就行；想发版时再单独说一句。
+
+一条命令能做完发版，但先看清楚它在做什么。
 
 ## 一条命令
 
@@ -77,7 +92,7 @@ git push origin main
 都在**本仓库的 `main` 分支**，没有别的地方：
 
 ```
-github.com/Yuhan-Wg/dsh-knowledge-is-power
+github.com/Yuhan-Wg/dsh-doc-vault
 ├── index.json      ← 市场索引，和代码放一起
 ├── package.json    ← 版本号必须与索引一致
 ├── client.js       ← build.py 产物，要一起提交
@@ -87,7 +102,7 @@ github.com/Yuhan-Wg/dsh-knowledge-is-power
 索引地址（别人加的、DSH 读的都是这个）：
 
 ```
-https://raw.githubusercontent.com/Yuhan-Wg/dsh-knowledge-is-power/main/index.json
+https://raw.githubusercontent.com/Yuhan-Wg/dsh-doc-vault/main/index.json
 ```
 
 ## 没有自动化的部分
@@ -124,13 +139,13 @@ node --check client.js && node --check index.js
 投稿就是**加一个文件** `data/plugins/<owner>__<repo>.yml`：
 
 ```yaml
-url: https://github.com/Yuhan-Wg/dsh-knowledge-is-power
-name: Yuhan-Wg/dsh-knowledge-is-power
+url: https://github.com/Yuhan-Wg/dsh-doc-vault
+name: Yuhan-Wg/dsh-doc-vault
 category: docs
 description:
   en: Browses a local folder or GitHub repository as a knowledge base, with a chapter outline and per-file HTML / Markdown / RAW views.
   zh: 把本地目录或 GitHub 仓库当作知识库浏览，提供章节导航，每个 Markdown 文件可切换 HTML / Markdown / RAW 视图。
-icon: https://raw.githubusercontent.com/Yuhan-Wg/dsh-knowledge-is-power/main/assets/icon-180.png
+icon: https://raw.githubusercontent.com/Yuhan-Wg/dsh-doc-vault/main/assets/icon-180.png
 ```
 
 注意事项：

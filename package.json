@@ -1,21 +1,25 @@
 {
-  "name": "dsh-knowledge-is-power",
+  "name": "dsh-doc-vault",
   "version": "1.1.1",
-  "description": "Browse Markdown from a local folder or GitHub repository, with a chapter outline, tutorial tags, frontmatter header, full native Markdown syntax, and HTML / Markdown / RAW views.",
+  "description": "Turn a folder or GitHub repository of Markdown into a browsable knowledge base inside DeepSeek Harness: chapter outline, tutorial tags, frontmatter header, HTML / Markdown / RAW views.",
   "type": "module",
   "license": "MIT",
   "keywords": [
+    "dsh",
     "dsh-plugin",
+    "dsh-bundle",
+    "deepseek-harness",
     "markdown",
     "knowledge-base",
     "documentation",
-    "deepseek-harness"
+    "reader"
   ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
@@ -35,9 +39,18 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.0"
+    "dsh": ">=0.2.3-alpha.2"
   },
   "scripts": {
-    "build": "python3 build.py"
+    "build": "python3 build.py",
+    "prepublishOnly": "python3 build.py"
+  },
+  "homepage": "https://github.com/Yuhan-Wg/dsh-doc-vault#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yuhan-Wg/dsh-doc-vault.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Yuhan-Wg/dsh-doc-vault/issues"
   }
 }

@@ -1,8 +1,8 @@
-# 知识力量 · Knowledge is Power
+# 文档仓 · Doc Vault
 
 一个 DeepSeek Harness（DSH）插件：把一堆 Markdown 文档变成**可以像文档站一样浏览的知识库**。
 
-关联一个本地目录或 GitHub 仓库，插件自动扫描其中的 `.md` 文件，提供左侧章节导航、教程风格组件渲染，以及 Site / Markdown / RAW 三种阅读方式。
+关联一个本地目录或 GitHub 仓库，插件扫描其中的 `.md` 文件，提供左侧章节导航、教程风格组件渲染，以及 Site / Markdown / RAW 三种阅读方式。
 
 ```
 ┌─────────────┬──────────────────────────────────────────┐
@@ -39,25 +39,25 @@
 **插件 → 添加插件**，把下面任意一个地址粘进去：
 
 ```
-https://github.com/Yuhan-Wg/dsh-knowledge-is-power
+https://github.com/Yuhan-Wg/dsh-doc-vault
 ```
 
-也可以写成 `git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git` 或
-`github:Yuhan-Wg/dsh-knowledge-is-power`，三种写法等价。
+也可以写成 `git+https://github.com/Yuhan-Wg/dsh-doc-vault.git` 或
+`github:Yuhan-Wg/dsh-doc-vault`，三种写法等价。
 
 让 Agent 代为执行：
 
 ```
-plugin_manager install_bundle target=https://github.com/Yuhan-Wg/dsh-knowledge-is-power
+plugin_manager install_bundle target=https://github.com/Yuhan-Wg/dsh-doc-vault
 ```
 
 命令行等价：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/Yuhan-Wg/dsh-knowledge-is-power
+dsh plugin --profile desktop add https://github.com/Yuhan-Wg/dsh-doc-vault
 ```
 
-> 想固定版本就带上提交号：`git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git#<commit>`。
+> 想固定版本就带上提交号：`git+https://github.com/Yuhan-Wg/dsh-doc-vault.git#<commit>`。
 > 不带的写法跟随默认分支的最新提交。
 
 ### 方式二：从插件市场索引安装
@@ -66,7 +66,7 @@ DSH 的 **插件 → Discover**（实验性功能，需先在 **插件 → 实�
 「自定义插件索引」）支持添加索引源。加上本仓库的索引地址：
 
 ```
-https://raw.githubusercontent.com/Yuhan-Wg/dsh-knowledge-is-power/main/index.json
+https://raw.githubusercontent.com/Yuhan-Wg/dsh-doc-vault/main/index.json
 ```
 
 之后在 Discover 里搜索「知识力量 / Knowledge is Power」即可安装。
@@ -79,8 +79,8 @@ https://raw.githubusercontent.com/Yuhan-Wg/dsh-knowledge-is-power/main/index.jso
 把仓库克隆到本地，在 **插件 → 添加插件** 里选这个目录：
 
 ```sh
-git clone https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git
-dsh plugin --profile desktop add ./dsh-knowledge-is-power
+git clone https://github.com/Yuhan-Wg/dsh-doc-vault.git
+dsh plugin --profile desktop add ./dsh-doc-vault
 ```
 
 改动代码后重新跑 `python3 build.py` 生成 `client.js`，再在插件页刷新即可生效。
@@ -107,12 +107,12 @@ dsh plugin --profile desktop add ./dsh-knowledge-is-power
 
 ## 装上写作 Skill
 
-仓库里的 `.agents/skills/knowledge-is-power-markdown/` 是一个 DSH Skill，装好后 Agent 就能按本插件的规范产出文档。它放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录。**在本仓库里开会话时自动就能看到**，不需要任何复制。
+仓库里的 `.agents/skills/doc-vault-markdown/` 是一个 DSH Skill，装好后 Agent 就能按本插件的规范产出文档。它放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录。**在本仓库里开会话时自动就能看到**，不需要任何复制。
 
 要在别的项目里用，把目录复制到那个项目的技能根：
 
 ```bash
-cp -R .agents/skills/knowledge-is-power-markdown <你的项目>/.agents/skills/
+cp -R .agents/skills/doc-vault-markdown <你的项目>/.agents/skills/
 # 或者放到全局：~/.dsh/skills/
 ```
 
@@ -123,7 +123,9 @@ cp -R .agents/skills/knowledge-is-power-markdown <你的项目>/.agents/skills/
 ```
 
 一条命令完成：构建 → 改版本 → 提交代码 → 重写 `index.json` → 提交索引 → 推送。
-细节和手动做法见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+**发版是独立的一步，改完功能正常提交推送即可，不要顺手改索引。** 索引里的版本号一变，
+所有加了这个索引源的人都会看到新版本，属于对外动作。细节见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 ## 开发
 

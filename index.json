@@ -34,19 +34,19 @@
   },
   "plugins": [
     {
-      "name": "dsh-knowledge-is-power",
+      "name": "dsh-doc-vault",
       "title": {
-        "en": "Knowledge is Power",
-        "zh": "知识力量"
+        "en": "Doc Vault",
+        "zh": "文档仓"
       },
       "description": {
-        "en": "Browse Markdown from a local folder or GitHub repository with a chapter outline, tutorial tags, a frontmatter header, full native Markdown syntax, and HTML / Markdown / RAW views.",
-        "zh": "关联本地目录或 GitHub 仓库，按章节目录浏览其中的 Markdown 文档。支持教程标签、frontmatter 元数据头部、Markdown 原生语法全覆盖，以及 HTML / Markdown / RAW 三种阅读方式。"
+        "en": "Browse a local folder or GitHub repository as a document vault: chapter outline, tutorial tags, frontmatter header, and Site / Markdown / RAW views.",
+        "zh": "把本地目录或 GitHub 仓库当作文档仓浏览：章节导航、教程风格组件、frontmatter 头部，以及 Site / Markdown / RAW 三种视图。"
       },
       "author": "Yuhan-Wg",
-      "homepage": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
+      "homepage": "https://github.com/Yuhan-Wg/dsh-doc-vault",
       "repository": {
-        "url": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power"
+        "url": "https://github.com/Yuhan-Wg/dsh-doc-vault"
       },
       "metadata": {
         "category": "knowledge",
@@ -67,7 +67,7 @@
           "publishTimestamp": 1795848113,
           "source": {
             "type": "git",
-            "url": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
+            "url": "https://github.com/Yuhan-Wg/dsh-doc-vault",
             "commit": "086deffefb837937683d58ca59fab6c41e3b9c6b"
           },
           "engines": {

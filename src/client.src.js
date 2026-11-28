@@ -1,21 +1,21 @@
 /**
  * Knowledge Base — Client half.
  *
- * Adds a "知识力量" entry to the sidebar panel list and a matching central page
+ * Adds a "文档仓" entry to the sidebar panel list and a matching central page
  * that lists Markdown files from the Host-scanned roots. The page carries its
  * own settings drawer for adding a local directory or a GitHub repository.
  */
 
 window.__ModuleLoader__.load({
-	id: "dsh-knowledge-is-power",
+	id: "dsh-doc-vault",
 	factory(require) {
 		const React = require("react");
 		const h = React.createElement;
 		const { useCallback, useEffect, useMemo, useRef, useState } = React;
 
-		const API = "/knowledge-is-power";
+		const API = "/doc-vault";
 		const PANEL_ID = "knowledge";
-		const NS = "knowledge-is-power";
+		const NS = "doc-vault";
 
 		/*__PIMD__*/
 
@@ -2424,8 +2424,8 @@ window.__ModuleLoader__.load({
 
 		const DICT = {
 			zh: {
-				panel: "知识力量",
-				settingsTitle: "知识力量",
+				panel: "文档仓",
+				settingsTitle: "文档仓",
 				nextChapter: "下一章",
 				nextSection: "下一节",
 				prevChapter: "上一章",
@@ -2470,7 +2470,7 @@ window.__ModuleLoader__.load({
 				keyMissing: "未生成",
 				copyKey: "复制公钥",
 				copied: "已复制",
-				copyFailed: "复制失败，请手动从 ~/.dsh-knowledge-is-power/keys/id_ed25519.pub 取",
+				copyFailed: "复制失败，请手动从 ~/.dsh-doc-vault/keys/id_ed25519.pub 取",
 				checkHeading: "连通性",
 				checkRun: "测试连通性",
 				checking: "检测中…",
@@ -2501,8 +2501,8 @@ window.__ModuleLoader__.load({
 				sync: "同步仓库",
 			},
 			en: {
-				panel: "Knowledge power",
-				settingsTitle: "Knowledge power",
+				panel: "Doc Vault",
+				settingsTitle: "Doc Vault",
 				nextChapter: "Next chapter",
 				nextSection: "Next section",
 				prevChapter: "Previous chapter",
@@ -2550,7 +2550,7 @@ window.__ModuleLoader__.load({
 				keyMissing: "Not generated",
 				copyKey: "Copy public key",
 				copied: "Copied",
-				copyFailed: "Copy failed; read ~/.dsh-knowledge-is-power/keys/id_ed25519.pub",
+				copyFailed: "Copy failed; read ~/.dsh-doc-vault/keys/id_ed25519.pub",
 				checkHeading: "Connectivity",
 				checkRun: "Test connection",
 				checking: "Testing…",
@@ -2574,10 +2574,6 @@ window.__ModuleLoader__.load({
 				syncUpToDate: "Already up to date",
 				syncDone: "Updated",
 				modeMarkdown: "Markdown",
-				modeHint_html: "按教程标签渲染（目录、提示框、图谱、自测）",
-				modeHint_markdown: "Markdown 源码，已隐藏自定义标签",
-				modeHint_raw: "文件原始内容，包含自定义标签",
-				modeMarkdown: "Markdown",
 				modeHint_html: "Rendered with the tutorial tags: callouts, graphs, quizzes",
 				modeHint_markdown: "Markdown source with the custom tags hidden",
 				modeHint_raw: "The file exactly as it is on disk, tags included",
@@ -2600,8 +2596,8 @@ window.__ModuleLoader__.load({
 					// Idempotent: an earlier activation may already have installed it.
 					injectStyles();
 					return () => {};
-				}, "knowledge-is-power.css");
-				ctx.effect(() => ctx.locale.register(NS, DICT), "knowledge-is-power.locale");
+				}, "doc-vault.css");
+				ctx.effect(() => ctx.locale.register(NS, DICT), "doc-vault.locale");
 				const t = ctx.locale.bind(NS);
 
 				ctx.slots.inject("main", () =>

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "知识力量",
-    "description": "在侧栏加入「知识力量」入口：关联本地目录或 GitHub 仓库，自动定期扫描其中的 Markdown 文件，按页面或源码两种方式阅读。",
+    "title": "文档仓",
+    "description": "在侧栏加入「文档仓」入口：关联本地目录或 GitHub 仓库，浏览其中的 Markdown 文档。",
     "detail": "docs/DETAIL.md"
   }
 }

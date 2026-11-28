@@ -1,13 +1,12 @@
 - insert:
     - id: knowledge-power
-      name: 'dsh-knowledge-is-power'
+      name: 'dsh-doc-vault'
       config:
         mode: local
-        pollSeconds: 30
         local:
           name: ''
           path: ''
-        public:
+        repo:
           url: ''
-        private:
-          url: ''
+        refresh:
+          interval: 30

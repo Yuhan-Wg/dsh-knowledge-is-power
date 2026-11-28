@@ -59,6 +59,9 @@ if [ "$CURRENT" = "$VERSION" ]; then
   exit 1
 fi
 
+echo "注意：这次运行会改写 index.json，对已经在用的用户是可见的发版动作。"
+echo
+
 echo "→ 构建 client.js"
 python3 build.py >/dev/null
 if [ -n "$(git status --porcelain)" ]; then
