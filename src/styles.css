@@ -447,6 +447,24 @@
 .kb-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kb-pick-arrow { flex: none; font-size: 15px; color: var(--fg-3); }
 .kb-pick-size { flex: none; font-size: 10.5px; color: var(--fg-3); }
+/* Full name of a clipped entry. Rendered in the scrim, not the row, so the
+   scrolling columns cannot clip it; JS places it and keeps it inside the panel. */
+.kb-pick-tip {
+  position: absolute; z-index: 2;
+  /* The full name decides the width; max-width caps it. Without width the
+     shrink-to-fit box would narrow near the right edge of the panel. */
+  width: max-content;
+  max-width: min(440px, calc(100% - 20px));
+  padding: 5px 9px; border-radius: var(--radius-sm);
+  background: var(--fg-0); color: var(--bg-0);
+  box-shadow: var(--shadow-lift);
+  font-family: var(--font-mono);
+  font-size: 12px; line-height: 1.5;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  animation: kb-tip-in .1s ease-out;
+}
+@keyframes kb-tip-in { from { opacity: 0 } to { opacity: 1 } }
 .kb-pick-empty {
   padding: 26px 18px; font-size: 13px; line-height: 1.7;
   color: var(--fg-2);

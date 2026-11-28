@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
 	factory(require) {
 		const React = require("react");
 		const h = React.createElement;
-		const { useCallback, useEffect, useMemo, useRef, useState } = React;
+		const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } = React;
 
 		const API = "/doc-vault";
 		const PANEL_ID = "knowledge";
@@ -1627,7 +1627,11 @@ window.__ModuleLoader__.load({
 			const [levels, setLevels] = useState([]);
 			const [busy, setBusy] = useState(false);
 			const [error, setError] = useState(null);
+			/** The clipped name being revealed: text plus scrim-relative spot. */
+			const [nameTip, setNameTip] = useState(null);
 			const columnsRef = useRef(null);
+			const scrimRef = useRef(null);
+			const nameTipRef = useRef(null);
 
 			const loadLevel = useCallback(async (index, path) => {
 				setBusy(true);
@@ -1736,6 +1740,77 @@ window.__ModuleLoader__.load({
 
 			const deepest = levels.length ? levels[levels.length - 1] : null;
 
+			/**
+			 * A column is 236px wide, so a long file name is cut off with an
+			 * ellipsis. Hovering or focusing its row floats the full name over
+			 * the columns — but only when the text really is clipped; a bubble
+			 * repeating a name that already fits would only be noise.
+			 *
+			 * The bubble lives in the scrim rather than in the row: a column
+			 * scrolls and clips its own overflow, so a tooltip inside it would
+			 * be cut off. Positions are scrim-relative, and the layout effect
+			 * below keeps the bubble inside the panel.
+			 */
+			const hideNameTip = useCallback(() => setNameTip(null), []);
+
+			const showNameTip = useCallback((node) => {
+				const scrim = scrimRef.current;
+				if (!node || !scrim) return;
+				if (node.scrollWidth <= node.clientWidth + 1) {
+					setNameTip(null);
+					return;
+				}
+				const box = scrim.getBoundingClientRect();
+				const rect = node.getBoundingClientRect();
+				setNameTip({
+					text: node.textContent,
+					left: rect.left - box.left,
+					top: rect.bottom - box.top + 6,
+					anchorTop: rect.top - box.top,
+				});
+			}, []);
+
+			const nameTipProps = {
+				onMouseEnter: (event) => showNameTip(event.currentTarget.querySelector(".kb-pick-name")),
+				onMouseLeave: hideNameTip,
+				// Keyboard readers get the same reveal when the row takes focus.
+				onFocus: (event) => showNameTip(event.currentTarget.querySelector(".kb-pick-name")),
+				onBlur: hideNameTip,
+			};
+
+			useLayoutEffect(() => {
+				const node = nameTipRef.current;
+				const scrim = scrimRef.current;
+				if (!nameTip || !node || !scrim) return;
+				const pad = 10;
+				const box = scrim.getBoundingClientRect();
+				const width = node.offsetWidth;
+				const height = node.offsetHeight;
+				const left = Math.min(Math.max(pad, nameTip.left), Math.max(pad, box.width - width - pad));
+				// Below the row by default; flip above only when it would leave
+				// the panel. The first render already sits next to the row, so
+				// this pass just nudges an edge case before paint.
+				let top = nameTip.top;
+				if (top + height > box.height - pad) top = nameTip.anchorTop - height - 6;
+				top = Math.min(Math.max(pad, top), Math.max(pad, box.height - height - pad));
+				if (left !== nameTip.left || top !== nameTip.top) {
+					setNameTip({ ...nameTip, left, top });
+				}
+			}, [nameTip]);
+
+			useEffect(() => {
+				if (!nameTip) return undefined;
+				// A column scrolling under the pointer would leave the bubble at
+				// the old spot, so any scroll or resize simply dismisses it.
+				const hide = () => setNameTip(null);
+				window.addEventListener("resize", hide);
+				window.addEventListener("scroll", hide, true);
+				return () => {
+					window.removeEventListener("resize", hide);
+					window.removeEventListener("scroll", hide, true);
+				};
+			}, [nameTip]);
+
 			const column = (level, index) =>
 				h(
 					"div",
@@ -1751,6 +1826,7 @@ window.__ModuleLoader__.load({
 												className: "kb-pick-row",
 												"data-on": level.selected === entry.path ? "1" : undefined,
 												onClick: () => void enterDir(index, entry),
+												...nameTipProps,
 											},
 											h("span", { className: "kb-pick-icon" }, "📁"),
 											h("span", { className: "kb-pick-name" }, entry.name),
@@ -1766,6 +1842,7 @@ window.__ModuleLoader__.load({
 												// back to the picker shows where the reader is.
 												"data-on": focusPath === entry.path ? "1" : undefined,
 												onClick: () => onPickFile(entry.path, level.path),
+												...nameTipProps,
 											},
 											h("span", { className: "kb-pick-icon" }, "📄"),
 											h("span", { className: "kb-pick-name" }, entry.name),
@@ -1783,6 +1860,7 @@ window.__ModuleLoader__.load({
 				"div",
 				{
 					className: "kb-scrim",
+					ref: scrimRef,
 					onMouseDown: (e) => {
 						if (e.target === e.currentTarget) onClose();
 					},
@@ -1841,7 +1919,19 @@ window.__ModuleLoader__.load({
 							? levels.map(column)
 							: h("div", { className: "kb-col" }, h("div", { className: "kb-pick-empty" }, t("loading")))
 					),
-				)
+				),
+				nameTip
+					? h(
+							"div",
+							{
+								ref: nameTipRef,
+								className: "kb-pick-tip",
+								role: "tooltip",
+								style: { left: nameTip.left + "px", top: nameTip.top + "px" },
+							},
+							nameTip.text
+					  )
+					: null
 			);
 		}
 
