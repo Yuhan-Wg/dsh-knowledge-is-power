@@ -63,12 +63,12 @@
       },
       "versions": [
         {
-          "version": "1.1.0",
-          "publishTimestamp": 1795845359,
+          "version": "1.1.1",
+          "publishTimestamp": 1795848113,
           "source": {
             "type": "git",
             "url": "https://github.com/Yuhan-Wg/dsh-knowledge-is-power",
-            "commit": "dcc0a0aae0f01d577a80d6238d518aa936762ede"
+            "commit": "086deffefb837937683d58ca59fab6c41e3b9c6b"
           },
           "engines": {
             "dsh": ">=0.2.3-alpha.2"
