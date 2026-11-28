@@ -986,6 +986,7 @@ window.__ModuleLoader__.load({
 			const [helpOpen, setHelpOpen] = useState(false);
 			const [checking, setChecking] = useState(false);
 			const [checkResult, setCheckResult] = useState(null);
+			const [checkAt, setCheckAt] = useState(0);
 			const [copied, setCopied] = useState(false);
 			const [busy, setBusy] = useState(false);
 			const [msg, setMsg] = useState(null);
@@ -1008,6 +1009,8 @@ window.__ModuleLoader__.load({
 						});
 						setKeyInfo(next.key || null);
 						setTokenInfo(next.token || { configured: false, hint: "" });
+						setCheckResult(next.check && next.check.result ? next.check.result : null);
+						setCheckAt(next.check && next.check.at ? next.check.at : 0);
 					} catch (e) {
 						if (alive) setMsg({ kind: "error", text: t("loadFailed") + (e && e.message ? e.message : e) });
 					} finally {
@@ -1038,8 +1041,15 @@ window.__ModuleLoader__.load({
 						// Let an already-mounted reader switch its header (refresh vs
 						// commit) before the page is remounted.
 						emitConfig(out);
-						// A credential or repository change invalidates the last probe.
-						setCheckResult(null);
+						// The Host only returns a result whose fingerprint still matches,
+						// so an interval-only edit keeps the last probe on screen.
+						if (out.check && out.check.result) {
+							setCheckResult(out.check.result);
+							setCheckAt(out.check.at || 0);
+						} else {
+							setCheckResult(null);
+							setCheckAt(0);
+						}
 						// The panel keeps its open document and scroll in module scope;
 						// a source change makes those meaningless, so it is told to reset.
 						view.sourceChanged = true;
@@ -1070,6 +1080,7 @@ window.__ModuleLoader__.load({
 						setTokenInfo(out.token || { configured: true, hint: out.hint || "" });
 						savedTokenRef.current = value;
 						setCheckResult(null);
+						setCheckAt(0);
 						setTokenMsg(null);
 						return true;
 					} catch (e) {
@@ -1129,9 +1140,11 @@ window.__ModuleLoader__.load({
 				}
 				setChecking(true);
 				setCheckResult(null);
+				setCheckAt(0);
 				try {
 					const out = await api("/check", { method: "POST" });
 					setCheckResult(out);
+					setCheckAt(out && out.checkedAt ? out.checkedAt : Date.now());
 				} catch (e) {
 					setMsg({ kind: "error", text: t("checkFailed") + (e && e.message ? e.message : e) });
 				} finally {
@@ -1267,7 +1280,20 @@ window.__ModuleLoader__.load({
 							},
 							checking ? t("checking") : t("checkRun")
 						),
-						checkResult ? checkSummary(checkResult, t) : null
+						checkResult
+							? h(
+									"div",
+									null,
+									checkSummary(checkResult, t),
+									checkAt
+										? h(
+												"div",
+												{ className: "kb-check-note" },
+												t("checkAt") + " " + new Date(checkAt).toLocaleString()
+										  )
+										: null
+							  )
+							: null
 				  )
 				: null;
 
@@ -4252,6 +4278,7 @@ window.__ModuleLoader__.load({
 				notLoggedIn: "未登录",
 				loggedIn: "已登录",
 				checkFailed: "测试失败：",
+				checkAt: "上次测试：",
 				privateHeading: "GitHub 仓库地址",
 				syncing: "同步中…",
 				commitAction: "提交并推送",
@@ -4409,6 +4436,7 @@ window.__ModuleLoader__.load({
 				notLoggedIn: "not signed in",
 				loggedIn: "signed in",
 				checkFailed: "Test failed: ",
+				checkAt: "Last checked:",
 				privateHeading: "GitHub repository URL",
 				authHeading: "GitHub credentials",
 				authDescToken:

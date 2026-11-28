@@ -715,6 +715,14 @@
 .kb-check-value { font-family: var(--font-mono); }
 .kb-check-text { opacity: 0.82; }
 
+/* When the stored result was produced by an earlier test. */
+.kb-check-note {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 0.6;
+}
+
 .kb-check[data-tone="good"] { color: var(--dsw-alias-state-success-primary); }
 .kb-check[data-tone="warn"] { color: var(--warn); }
 .kb-check[data-tone="readonly"] { color: var(--dsw-alias-state-business-primary); }

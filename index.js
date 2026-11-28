@@ -29,7 +29,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -61,6 +61,9 @@ const KEY_PATH = join(KEY_DIR, 'id_ed25519')
 // The access token lives beside the key, never in the profile config: the
 // config is written back by the settings page and shown in the panel payload.
 const TOKEN_PATH = join(DATA_DIR, 'token')
+// The last connectivity result, kept so reopening the settings page does not
+// report "not tested" when the repository, token and key are unchanged.
+const LAST_CHECK_PATH = join(DATA_DIR, 'last-check.json')
 const AUTH_MODES = ['token', 'deploy-key', 'none']
 const DEFAULT_AUTH = 'token'
 const API_BASE = 'https://api.github.com'
@@ -743,6 +746,9 @@ async function migrateDataDir() {
 export function apply(ctx, initialConfig) {
   let settings = readSettings(initialConfig)
 
+  /** { at, fingerprint, result } of the last connectivity probe. */
+  let lastCheck = null
+
   const state = {
     generation: 0,
     scannedAt: 0,
@@ -1067,7 +1073,10 @@ export function apply(ctx, initialConfig) {
   // request: the page's 刷新 button, saving the configuration, or a sync.
   // Before the first scan: an older install's clone and key live in the old
   // directory, and the scan would otherwise report a missing root.
-  void migrateDataDir().then(() => scan())
+  void migrateDataDir().then(() => {
+    void loadLastCheck()
+    void scan()
+  })
 
   /** Clone or update the active repository; a local directory needs no sync. */
   async function syncActive(options) {
@@ -2597,19 +2606,20 @@ export function apply(ctx, initialConfig) {
 
   async function handleCheck(res) {
     try {
-      const root = activeRoot(settings)
       const token = await readTokenFile()
-      const key = JSON.stringify([
-        settings.mode,
-        root && root.name,
-        root && root.auth,
-        maskToken(token),
-      ])
-      if (checkCache.value && checkCache.key === key && Date.now() - checkCache.at < 15000) {
+      const key = await publicKeyPayload()
+      const fingerprint = checkFingerprint(token, key)
+      if (checkCache.value && checkCache.key === fingerprint && Date.now() - checkCache.at < 15000) {
+        lastCheck = { at: checkCache.at, fingerprint, result: checkCache.value }
         return json(res, 200, { ...checkCache.value, cached: true })
       }
       const value = await runCheck()
-      checkCache = { key, at: Date.now(), value }
+      const at = Date.now()
+      checkCache = { key: fingerprint, at, value }
+      lastCheck = { at, fingerprint, result: value }
+      // Await the write: a page reopened immediately after the probe must find
+      // the result on disk as well as in memory.
+      await saveLastCheck(lastCheck)
       json(res, 200, value)
     } catch (error) {
       json(res, 500, { error: error && error.message ? error.message : String(error) })
@@ -2648,21 +2658,58 @@ export function apply(ctx, initialConfig) {
     json(res, 200, { ok: true, ...(await configPayload()) })
   }
 
-  /** What the settings page may know about the token: presence, nothing usable. */
-  async function tokenPayload() {
-    const token = await readTokenFile()
-    return { configured: Boolean(token), hint: maskToken(token) }
+  /**
+   * Identity of the settings a connectivity result belongs to: repository URL,
+   * auth mode, token value and Deploy Key. Any of them changing invalidates the
+   * stored result, so the page asks for a fresh test again.
+   */
+  function checkFingerprint(token, key) {
+    const root = activeRoot(settings)
+    const material = JSON.stringify([
+      settings.mode,
+      root ? root.name : '',
+      settings.mode === 'repo' ? settings.repo.url.trim() : '',
+      settings.mode === 'repo' ? settings.repo.auth : '',
+      token ? createHash('sha256').update(token).digest('hex') : '',
+      key && key.fingerprint ? key.fingerprint : '',
+    ])
+    return createHash('sha256').update(material).digest('hex')
+  }
+
+  async function loadLastCheck() {
+    try {
+      const text = await fs.readFile(LAST_CHECK_PATH, 'utf8')
+      const value = JSON.parse(text)
+      if (!lastCheck && value && value.fingerprint && value.result) lastCheck = value
+    } catch {
+      /* no previous result */
+    }
+  }
+
+  async function saveLastCheck(value) {
+    try {
+      await fs.mkdir(DATA_DIR, { recursive: true })
+      await fs.writeFile(LAST_CHECK_PATH, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 })
+    } catch {
+      /* best effort: the result is still usable in memory */
+    }
   }
 
   async function configPayload() {
     const root = activeRoot(settings)
+    const token = await readTokenFile()
+    const key = await publicKeyPayload()
     return {
       mode: settings.mode,
       local: settings.local,
       repo: settings.repo,
       refresh: settings.refresh,
-      token: await tokenPayload(),
-      key: await publicKeyPayload(),
+      token: { configured: Boolean(token), hint: maskToken(token) },
+      key,
+      check:
+        lastCheck && lastCheck.fingerprint === checkFingerprint(token, key)
+          ? { at: lastCheck.at, result: lastCheck.result }
+          : null,
       active: root
         ? { mode: root.mode, name: root.name, path: root.path, repo: root.repo || null, auth: root.auth }
         : null,
