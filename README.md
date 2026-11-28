@@ -1,4 +1,4 @@
-# 文档仓 · Doc Vault
+# 文档站 · Doc Vault
 
 一个 DeepSeek Harness（DSH）插件：把一堆 Markdown 文档变成**可以像文档站一样浏览的知识库**。
 
@@ -39,47 +39,33 @@
 **插件 → 添加插件**，把下面任意一个地址粘进去：
 
 ```
-https://github.com/Yuhan-Wg/dsh-doc-vault
+https://github.com/nahyuw/dsh-doc-vault
 ```
 
-也可以写成 `git+https://github.com/Yuhan-Wg/dsh-doc-vault.git` 或
-`github:Yuhan-Wg/dsh-doc-vault`，三种写法等价。
+也可以写成 `git+https://github.com/nahyuw/dsh-doc-vault.git` 或
+`github:nahyuw/dsh-doc-vault`，三种写法等价。
 
 让 Agent 代为执行：
 
 ```
-plugin_manager install_bundle target=https://github.com/Yuhan-Wg/dsh-doc-vault
+plugin_manager install_bundle target=https://github.com/nahyuw/dsh-doc-vault
 ```
 
 命令行等价：
 
 ```sh
-dsh plugin --profile desktop add https://github.com/Yuhan-Wg/dsh-doc-vault
+dsh plugin --profile desktop add https://github.com/nahyuw/dsh-doc-vault
 ```
 
-> 想固定版本就带上提交号：`git+https://github.com/Yuhan-Wg/dsh-doc-vault.git#<commit>`。
+> 想固定版本就带上提交号：`git+https://github.com/nahyuw/dsh-doc-vault.git#<commit>`。
 > 不带的写法跟随默认分支的最新提交。
 
-### 方式二：从插件市场索引安装
-
-DSH 的 **插件 → Discover**（实验性功能，需先在 **插件 → 实验性插件** 里打开
-「自定义插件索引」）支持添加索引源。加上本仓库的索引地址：
-
-```
-https://raw.githubusercontent.com/Yuhan-Wg/dsh-doc-vault/main/index.json
-```
-
-之后在 Discover 里搜索「文档仓 / Doc Vault」即可安装。
-
-索引里钉的是**具体提交**，不是分支：列出的版本和装到的代码永远一致。新版本要先更新
-`index.json` 才会出现在这里，步骤见 [docs/RELEASE.md](docs/RELEASE.md)。
-
-### 方式三：本地目录
+### 方式二：本地目录
 
 把仓库克隆到本地，在 **插件 → 添加插件** 里选这个目录：
 
 ```sh
-git clone https://github.com/Yuhan-Wg/dsh-doc-vault.git
+git clone https://github.com/nahyuw/dsh-doc-vault.git
 dsh plugin --profile desktop add ./dsh-doc-vault
 ```
 
@@ -87,7 +73,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 
 ## 配置
 
-配置在**全局设置**里（左下角头像 →「设置」→「文档仓」），不在插件页面内。
+配置在**全局设置**里（左下角头像 →「设置」→「文档站」），不在插件页面内。
 
 | 配置项 | 说明 |
 |---|---|
@@ -122,10 +108,10 @@ cp -R .agents/skills/doc-vault-markdown <你的项目>/.agents/skills/
 ./release.sh 1.1.1 -m "feat: 这次改了什么" --push
 ```
 
-一条命令完成：构建 → 改版本 → 提交代码 → 重写 `index.json` → 提交索引 → 推送。
+一条命令完成：构建 → 改版本 → 提交 → 打 tag → 推送。
 
-**发版是独立的一步，改完功能正常提交推送即可，不要顺手改索引。** 索引里的版本号一变，
-所有加了这个索引源的人都会看到新版本，属于对外动作。细节见 [docs/RELEASE.md](docs/RELEASE.md)。
+**发版是独立的一步，改完功能正常提交推送即可，不要顺手改版本号。** 版本号一变就是对外宣布
+「有新版本」，细节见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 ## 开发
 

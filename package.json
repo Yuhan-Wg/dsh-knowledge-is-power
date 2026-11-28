@@ -45,12 +45,12 @@
     "build": "python3 build.py",
     "prepublishOnly": "python3 build.py"
   },
-  "homepage": "https://github.com/Yuhan-Wg/dsh-doc-vault#readme",
+  "homepage": "https://github.com/nahyuw/dsh-doc-vault#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Yuhan-Wg/dsh-doc-vault.git"
+    "url": "git+https://github.com/nahyuw/dsh-doc-vault.git"
   },
   "bugs": {
-    "url": "https://github.com/Yuhan-Wg/dsh-doc-vault/issues"
+    "url": "https://github.com/nahyuw/dsh-doc-vault/issues"
   }
 }

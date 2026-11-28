@@ -1,5 +1,5 @@
 /**
- * 文档仓 / Doc Vault — Host half.
+ * 文档站 / Doc Vault — Host half.
  *
  * Scans a local directory or a GitHub repository for Markdown files and serves
  * them to the panel. Repository access uses a Deploy Key generated here on

@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "文档仓",
-    "description": "在侧栏加入「文档仓」入口：关联本地目录或 GitHub 仓库，浏览其中的 Markdown 文档。",
+    "title": "文档站",
+    "description": "在侧栏加入「文档站」入口：关联本地目录或 GitHub 仓库，浏览其中的 Markdown 文档。",
     "detail": "docs/DETAIL.md"
   }
 }

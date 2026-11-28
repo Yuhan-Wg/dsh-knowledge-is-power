@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 #
-# 发版：一条命令完成「改版本 → 提交代码 → 生成 index.json → 提交索引」。
+# 发版：一条命令完成「构建 → 改版本 → 提交 → 打 tag → 推送」。
 #
-#   ./release.sh 1.1.1 -m "feat: 同步判重与自动刷新"
-#   ./release.sh 1.1.1 -m "..." --push      # 顺带推送
+#   ./release.sh 1.1.2 -m "feat: 这次改了什么"
+#   ./release.sh 1.1.2 -m "..." --push      # 顺带推送
 #
-# 为什么版本号在提交代码之前改：index.json 要写的 commit 是代码提交本身，
-# 而 package.json 也在那个提交里。两边版本必须一致，否则市场会一直提示
-# 「有新版本」——用户装完还是旧版本号。
+# 版本号同时写进 package.json 和 git tag（vX.Y.Z）：插件市场与 npm 都按这两个
+# 取版本，写成两个数会各说各话。
 #
 set -euo pipefail
 
@@ -43,10 +42,6 @@ if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   exit 1
 fi
 
-if [ -z "$MESSAGE" ]; then
-  MESSAGE="release: $VERSION"
-fi
-
 if [ -n "$(git status --porcelain)" ]; then
   echo "工作区有未提交的改动，先处理干净再发版：" >&2
   git status --short >&2
@@ -59,7 +54,13 @@ if [ "$CURRENT" = "$VERSION" ]; then
   exit 1
 fi
 
-echo "注意：这次运行会改写 index.json，对已经在用的用户是可见的发版动作。"
+TAG="v$VERSION"
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+  echo "tag $TAG 已存在，换一个版本号。" >&2
+  exit 1
+fi
+
+echo "注意：这次运行会把版本号写进 package.json 并打 tag，是对外的发版动作。"
 echo
 
 echo "→ 构建 client.js"
@@ -79,77 +80,27 @@ io.open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False, indent
 print("  package.json 已更新")
 PY
 
-echo "→ 提交代码"
-git add -A
-git commit -q -m "$MESSAGE"
-CODE_SHA=$(git rev-parse HEAD)
-echo "  $CODE_SHA"
-
-echo "→ 生成 index.json"
-python3 - "$VERSION" "$CODE_SHA" <<'PY'
-import io, json, sys, time
-version, sha = sys.argv[1], sys.argv[2]
-p = "index.json"
-d = json.load(io.open(p, encoding="utf-8"))
-plugin = d["plugins"][0]
-versions = plugin.setdefault("versions", [])
-# 只保留当前版本：索引描述的是「能装的最新版」，历史版本没有 release 可以回退。
-versions[:] = [{
-    "version": version,
-    "publishTimestamp": int(time.time()),
-    "source": {
-        "type": "git",
-        "url": plugin["repository"]["url"],
-        "commit": sha,
-    },
-    "engines": {"dsh": versions[0]["engines"]["dsh"]} if versions and versions[0].get("engines") else {},
-}]
-if not versions[0]["engines"]:
-    del versions[0]["engines"]
-io.open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
-print("  %s → %s" % (version, sha[:7]))
-PY
-
-echo "→ 校验索引"
-export DSH_DIR IDX="$PWD/index.json" MARK_INDEX_URL="$URL"
-if ELECTRON_RUN_AS_NODE=1 "${DSH_NODE_EXECUTABLE:-/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness}" -e '
-const path = require("node:path");
-const fs = require("node:fs");
-let dir;
-try {
-  const base = process.env.DSH_DIR;
-  dir = path.dirname(require.resolve("@deepseek-ai/dsh-plugin-market-index/package.json", { paths: [base] }));
-} catch (e) {
-  console.log("  跳过（这台机器上找不到 DSH 校验器）");
-  process.exit(0);
-}
-const { parseMarketIndex, marketInstallTarget } = require(dir);
-const idx = parseMarketIndex(JSON.parse(fs.readFileSync(process.env.IDX, "utf8")), process.env.MARK_INDEX_URL);
-const p = idx.plugins[0];
-console.log("  OK " + p.versions[0].version + " → " + marketInstallTarget(p, p.versions[0]).spec);
-'; then
-  :
-else
-  echo "  索引校验失败，已中止（未提交索引）" >&2
-  git checkout -- index.json 2>/dev/null || true
-  exit 1
+if [ -z "$MESSAGE" ]; then
+  MESSAGE="release: $VERSION"
 fi
 
-echo "→ 提交索引"
-git add index.json
-git commit -q -m "chore: release $VERSION"
-INDEX_SHA=$(git rev-parse HEAD)
-echo "  $INDEX_SHA"
+echo "→ 提交"
+git add -A
+git commit -q -m "$MESSAGE"
+SHA=$(git rev-parse HEAD)
+echo "  $SHA"
+
+echo "→ 打 tag $TAG"
+git tag -a "$TAG" -m "$VERSION"
+echo "  $TAG → ${SHA:0:7}"
 
 if [ "$PUSH" = "1" ]; then
-  echo "→ 推送"
-  git push origin main
+  echo "→ 推送（含 tag）"
+  git push origin main --follow-tags
 else
   echo
-  echo "还没推送。确认无误后：git push origin main"
+  echo "还没推送。确认无误后：git push origin main --follow-tags"
 fi
 
 echo
-echo "完成：$VERSION"
-echo "  代码提交 $CODE_SHA"
-echo "  索引提交 $INDEX_SHA"
+echo "完成：$VERSION（$TAG）"

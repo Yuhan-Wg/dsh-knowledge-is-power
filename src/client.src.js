@@ -1,7 +1,7 @@
 /**
  * Knowledge Base — Client half.
  *
- * Adds a "文档仓" entry to the sidebar panel list and a matching central page
+ * Adds a "文档站" entry to the sidebar panel list and a matching central page
  * that lists Markdown files from the Host-scanned roots. The page carries its
  * own settings drawer for adding a local directory or a GitHub repository.
  */
@@ -2424,8 +2424,8 @@ window.__ModuleLoader__.load({
 
 		const DICT = {
 			zh: {
-				panel: "文档仓",
-				settingsTitle: "文档仓",
+				panel: "文档站",
+				settingsTitle: "文档站",
 				nextChapter: "下一章",
 				nextSection: "下一节",
 				prevChapter: "上一章",
