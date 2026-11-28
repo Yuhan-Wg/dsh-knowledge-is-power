@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
 		const API = "/doc-vault";
 		const PANEL_ID = "knowledge";
 		const NS = "doc-vault";
+		/** Markdown files get the rendered views; every other file is RAW only. */
+		const MARKDOWN_FILE = /\.(md|markdown|mdx)$/i;
 
 		/*__PIMD__*/
 
@@ -2778,11 +2780,11 @@ window.__ModuleLoader__.load({
 			return out;
 		}
 
-		/** A document's display name: its file name without the extension. */
+		/** A document's display name: Markdown drops its extension, others keep it. */
 		function docTitle(entry) {
 			if (!entry) return "";
 			const name = entry.name || String(entry.rel || entry.path || "").split("/").pop() || "";
-			return name.replace(/\.md$/i, "");
+			return MARKDOWN_FILE.test(name) ? name.replace(/\.(md|markdown|mdx)$/i, "") : name;
 		}
 
 		/* ---- In-document anchors ----
@@ -3126,12 +3128,24 @@ window.__ModuleLoader__.load({
 				[doc]
 			);
 
-			const docMeta = useMemo(() => (doc ? parseFrontmatter(doc.content) : null), [doc]);
+			// Only Markdown files have Site / Markdown views, a heading outline
+			// and revision. Everything else is listed and opened in RAW.
+			const docIsMarkdown = !doc || (typeof doc.markdown === "boolean"
+				? doc.markdown
+				: MARKDOWN_FILE.test(doc.name || doc.path || ""));
+			const docIsBinary = Boolean(doc && doc.binary);
+			const onlyRaw = Boolean(doc && !docIsMarkdown);
+			const shownMode = onlyRaw ? "raw" : mode;
+
+			const docMeta = useMemo(
+				() => (doc && docIsMarkdown ? parseFrontmatter(doc.content) : null),
+				[doc, docIsMarkdown]
+			);
 			const currentDocTitle = (docMeta && docMeta.title) || (doc && doc.name) || "";
 
 			/* ---- Markdown mode: a plain preview, our tags removed ---- */
 			const markdownHtml = useMemo(() => {
-				if (!doc) return "";
+				if (!doc || !docIsMarkdown) return "";
 				try {
 					const plain = stripCustomTags(doc.content);
 					// Reference definitions may live anywhere in the file, so they are
@@ -3146,11 +3160,11 @@ window.__ModuleLoader__.load({
 				} catch (e) {
 					return "<p class='kb-err'>渲染失败：" + PiMD.esc(e && e.message ? e.message : e) + "</p>";
 				}
-			}, [doc, docPrefix]);
+			}, [doc, docPrefix, docIsMarkdown]);
 
 			/* ---- HTML mode: split on `#`, then collapse on `##` ---- */
 			const sections = useMemo(() => {
-				if (!doc) return [];
+				if (!doc || !docIsMarkdown) return [];
 				try {
 					const meta = parseFrontmatter(doc.content);
 					const header = frontmatterHtml(meta, false);
@@ -3200,13 +3214,21 @@ window.__ModuleLoader__.load({
 						},
 					];
 				}
-			}, [doc, docPrefix]);
+			}, [doc, docPrefix, docIsMarkdown]);
 
-			/** Every document, in the order the tree lists them. */
+			/**
+			 * Every Markdown document, in tree order. The footer's chapter
+			 * navigation only walks rendered documents; non-Markdown files are
+			 * reachable from the picker instead.
+			 */
 			const allFiles = useMemo(() => {
 				const out = [];
 				for (const root of (tree && tree.roots) || []) {
-					for (const entry of root.files || []) out.push(entry);
+					for (const entry of root.files || []) {
+						if (entry.markdown === false) continue;
+						if (entry.markdown === undefined && !MARKDOWN_FILE.test(entry.name || entry.rel || "")) continue;
+						out.push(entry);
+					}
 				}
 				return out;
 			}, [tree]);
@@ -3227,7 +3249,7 @@ window.__ModuleLoader__.load({
 			 */
 			const openExplainMenu = useCallback(
 				(event) => {
-					if (mode !== "html" || !doc || !viewRef.current) return;
+					if (shownMode !== "html" || !doc || !viewRef.current) return;
 					const selection = window.getSelection();
 					if (!selection || selection.rangeCount === 0) return;
 					const text = selection.toString().trim();
@@ -3252,7 +3274,7 @@ window.__ModuleLoader__.load({
 						),
 					});
 				},
-				[mode, doc, activeSection, currentDocTitle]
+				[shownMode, doc, activeSection, currentDocTitle]
 			);
 
 			useEffect(() => {
@@ -3394,7 +3416,7 @@ window.__ModuleLoader__.load({
 			anchorCtx.current = {
 				sections,
 				sectionIndex,
-				mode,
+				mode: shownMode,
 				gotoSection,
 			};
 
@@ -3439,14 +3461,14 @@ window.__ModuleLoader__.load({
 			}, [activeSection]);
 
 			useEffect(() => {
-				if (mode === "html") {
+				if (shownMode === "html") {
 					requestAnimationFrame(() => {
 						initNodeGraphs(viewRef.current);
 						PiMD.initCopy(viewRef.current);
 						setStyleAudit(auditBodyStyles(viewRef.current));
 					});
 				}
-			}, [mode, html]);
+			}, [shownMode, html]);
 
 			// Confirm the sheet actually reached this root. A silently ignored
 			// adoptedStyleSheets assignment would otherwise render an unstyled page.
@@ -3677,7 +3699,7 @@ window.__ModuleLoader__.load({
 								shortCommit
 						  )
 						: null,
-					doc && !readOnly
+					doc && docIsMarkdown && !readOnly
 						? h(
 								"button",
 								{
@@ -3736,8 +3758,12 @@ window.__ModuleLoader__.load({
 									key: pair[0],
 									type: "button",
 									className: "kb-seg-item",
-									"data-on": mode === pair[0] ? "1" : undefined,
-									title: t("modeHint_" + pair[0]),
+									"data-on": shownMode === pair[0] ? "1" : undefined,
+									disabled: onlyRaw && pair[0] !== "raw",
+									title:
+										onlyRaw && pair[0] !== "raw"
+											? t("modeOnlyRaw")
+											: t("modeHint_" + pair[0]),
 									onClick: () => {
 										setMode(pair[0]);
 										view.mode = pair[0];
@@ -3750,8 +3776,8 @@ window.__ModuleLoader__.load({
 				),
 				h(
 					"div",
-					{ className: "kb-layout", "data-outline": mode === "html" ? "1" : undefined },
-					mode === "html" && sections.length
+					{ className: "kb-layout", "data-outline": shownMode === "html" ? "1" : undefined },
+					shownMode === "html" && sections.length
 						? h(
 								"nav",
 								{ className: "kb-outline" },
@@ -3822,7 +3848,7 @@ window.__ModuleLoader__.load({
 					"div",
 					{
 						className: "kb-view",
-						"data-mode": mode,
+						"data-mode": shownMode,
 						"data-blank": doc ? undefined : "1",
 						ref: setViewNode,
 						onContextMenu: openExplainMenu,
@@ -3830,7 +3856,7 @@ window.__ModuleLoader__.load({
 							const root = e.currentTarget;
 							view.scrollTop = root.scrollTop;
 							if (ctxMenu) setCtxMenu(null);
-							if (mode !== "html") return;
+							if (shownMode !== "html") return;
 							// One outline update per frame; a raw handler fires far
 							// more often than the highlight can change.
 							if (spyRaf.current) return;
@@ -3857,9 +3883,24 @@ window.__ModuleLoader__.load({
 									t("chooseDir")
 								)
 						  )
-						: mode === "raw"
-						? h("pre", { className: "kb-source" }, doc.content)
-						: mode === "markdown"
+						: shownMode === "raw"
+						? docIsBinary
+							? h(
+									"div",
+									{ className: "kb-binary" },
+									h("div", { className: "kb-binary-glyph" }, "📦"),
+									h("div", { className: "kb-binary-title" }, doc.name),
+									h(
+										"div",
+										{ className: "kb-binary-note" },
+										t("binaryNotice").replace(
+											"{size}",
+											Math.max(1, Math.round((doc.size || 0) / 1024)) + " KB"
+										)
+									)
+							  )
+							: h("pre", { className: "kb-source" }, doc.content)
+						: shownMode === "markdown"
 						? h("div", {
 								className: "kb-doc kb-doc-plain",
 								dangerouslySetInnerHTML: { __html: markdownHtml },
@@ -4189,6 +4230,8 @@ window.__ModuleLoader__.load({
 				modeHint_html: "按教程标签渲染（目录、提示框、图谱、自测）",
 				modeHint_markdown: "Markdown 源码，已隐藏自定义标签",
 				modeHint_raw: "文件原始内容，包含自定义标签",
+				modeOnlyRaw: "非 Markdown 文件只支持 RAW 模式",
+				binaryNotice: "这是二进制文件（{size}），文档站只预览文本内容。",
 				refreshHeading: "自动刷新",
 				refreshDesc: "后台定时检查远端是否有新提交，发现更新才拉取内容。手动刷新始终可用。",
 				refreshDescDeployKey:
@@ -4388,6 +4431,8 @@ window.__ModuleLoader__.load({
 				modeHint_html: "Rendered with the tutorial tags: callouts, graphs, quizzes",
 				modeHint_markdown: "Markdown source with the custom tags hidden",
 				modeHint_raw: "The file exactly as it is on disk, tags included",
+				modeOnlyRaw: "Only RAW mode is available for non-Markdown files",
+				binaryNotice: "This is a binary file ({size}); Doc Vault previews text content only.",
 				refreshHeading: "Auto refresh",
 				refreshDesc: "Checks the remote for a new commit in the background and only fetches when it moved. Manual refresh always works.",
 				refreshDescDeployKey:

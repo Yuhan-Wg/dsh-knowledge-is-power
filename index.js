@@ -614,6 +614,15 @@ function activeRoot(settings) {
   }
 }
 
+/** Bytes that carry no text meaning mark a file as binary for the RAW view. */
+function looksBinary(buffer) {
+  const sniff = Math.min(buffer.length, 8192)
+  for (let i = 0; i < sniff; i += 1) {
+    if (buffer[i] === 0) return true
+  }
+  return false
+}
+
 async function scanRoot(root) {
   const files = []
   let truncated = false
@@ -650,7 +659,7 @@ async function scanRoot(root) {
         await walk(full, depth + 1)
         continue
       }
-      if (!entry.isFile() || !MARKDOWN_EXT.test(entry.name)) continue
+      if (!entry.isFile()) continue
 
       try {
         const stat = await fs.stat(full)
@@ -660,6 +669,9 @@ async function scanRoot(root) {
           name: entry.name,
           size: stat.size,
           mtime: Math.round(stat.mtimeMs),
+          // Only Markdown gets the Site / Markdown renderers; everything else
+          // is listed and opened in RAW.
+          markdown: MARKDOWN_EXT.test(entry.name),
         })
       } catch {
         /* unreadable entry: skip */
@@ -2705,35 +2717,51 @@ export function apply(ctx, initialConfig) {
 
     const root = activeRoot(settings)
     let allowed = false
+    let rel = ''
     if (root) {
       try {
         const rootReal = await fs.realpath(root.path)
         allowed = isInside(rootReal, target)
+        if (allowed) rel = relative(rootReal, target).split(sep).join('/')
       } catch {
         allowed = false
       }
     }
     if (!allowed) return json(res, 403, { error: '路径不在当前来源内' })
-    if (!MARKDOWN_EXT.test(target)) return json(res, 415, { error: '只提供 Markdown 文件' })
+    // A crafted path must not reach what the listing hides: dot entries and
+    // vendored directories are never browsable.
+    if (
+      rel.split('/').some(
+        (part) => !part || part.startsWith('.') || SKIP_DIRS.has(part.toLowerCase()),
+      )
+    ) {
+      return json(res, 403, { error: '该文件不在可浏览范围内' })
+    }
 
     try {
       const stat = await fs.stat(target)
+      if (!stat.isFile()) return json(res, 400, { error: '这不是一个文件' })
       if (stat.size > MAX_FILE_BYTES) {
         return json(res, 413, { error: `文件超过 ${MAX_FILE_BYTES} 字节`, size: stat.size })
       }
+      const buffer = await fs.readFile(target)
+      const binary = looksBinary(buffer)
       json(res, 200, {
         path: target,
         name: basename(target),
         size: stat.size,
         mtime: Math.round(stat.mtimeMs),
-        content: await fs.readFile(target, 'utf8'),
+        markdown: MARKDOWN_EXT.test(target),
+        binary,
+        // Raw text only: a binary file is announced, never decoded as UTF-8.
+        content: binary ? '' : buffer.toString('utf8'),
       })
     } catch (error) {
       json(res, 500, { error: error && error.message ? error.message : String(error) })
     }
   }
 
-  /** List one directory for the picker: sub-directories plus Markdown files. */
+  /** List one directory for the picker: sub-directories plus files. */
   async function handleBrowse(res, url) {
     const requested = url.searchParams.get('path')
     const target = requested ? resolve(requested) : homedir()
@@ -2761,14 +2789,20 @@ export function apply(ctx, initialConfig) {
         if (entry.isDirectory()) {
           if (SKIP_DIRS.has(entry.name.toLowerCase())) continue
           entries.push({ name: entry.name, path: full, kind: 'dir' })
-        } else if (entry.isFile() && MARKDOWN_EXT.test(entry.name)) {
+        } else if (entry.isFile()) {
           let size = 0
           try {
             size = (await fs.stat(full)).size
           } catch {
             size = 0
           }
-          entries.push({ name: entry.name, path: full, kind: 'file', size })
+          entries.push({
+            name: entry.name,
+            path: full,
+            kind: 'file',
+            size,
+            markdown: MARKDOWN_EXT.test(entry.name),
+          })
         }
       }
     } catch (error) {

@@ -112,6 +112,8 @@
   font: inherit; font-size: 13px; transition: all .12s ease;
 }
 .kb-seg-item:hover { color: var(--fg-0); }
+.kb-seg-item[disabled] { opacity: .4; cursor: default; }
+.kb-seg-item[disabled]:hover { color: var(--fg-2); }
 .kb-seg-item[data-on="1"] {
   background: var(--bg-1);
   color: var(--accent-2);
@@ -367,6 +369,19 @@
   max-width: 1120px;
 }
 .kb-err { color: var(--danger); }
+
+/* A binary file has no text to show; announce it instead of dumping bytes. */
+.kb-binary {
+  margin: 28px 52px 0; padding: 22px 24px; max-width: 720px;
+  border: 1px dashed var(--bg-4); border-radius: var(--radius);
+  background: var(--bg-1);
+  color: var(--fg-2); font-size: 13.5px; line-height: 1.8;
+}
+.kb-binary-glyph { font-size: 22px; line-height: 1; margin-bottom: 10px; }
+.kb-binary-title {
+  font-family: var(--font-mono); font-weight: 700;
+  color: var(--fg-0); margin-bottom: 4px;
+}
 
 /* ---------------- picker ---------------- */
 .kb-scrim {
