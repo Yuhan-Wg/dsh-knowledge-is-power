@@ -80,6 +80,73 @@ io.open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False, indent
 print("  package.json 已更新")
 PY
 
+# ---------------------------------------------------------------------------
+# 发布前扫描：仓库里混进个人路径、邮箱、token、私钥就中止。
+# 这些检查针对「会被发出去的内容」——npm 包由 files 白名单决定，但仓库本身
+# 也是公开的，所以两处一起扫。
+# ---------------------------------------------------------------------------
+scan_guard() {
+  local failed=0
+  local patterns=(
+    "$HOME"                              # 本机真实路径，示例里的 /Users/me 不受影响
+    "@gmail[.]com"
+    "BEGIN [A-Z ]*PRIVATE KEY"
+    "ssh-ed25519 AAAAC3"
+    "npm_[A-Za-z0-9]{30,}"
+    "gh[pousr]_[A-Za-z0-9]{20,}"
+  )
+
+  # 这个脚本自己就写着这些模式串，扫它必然误报。
+  local files
+  files=$(git ls-files | grep -v '^release\.sh$')
+  for pattern in "${patterns[@]}"; do
+    local hits
+    hits=$(printf '%s\n' "$files" | while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      if grep -aEq -- "$pattern" "$f" 2>/dev/null; then echo "$f"; fi
+    done | head -5)
+    if [ -n "$hits" ]; then
+      echo "  ✗ 命中敏感内容 /$pattern/:" >&2
+      printf '      %s\n' $hits >&2
+      failed=1
+    fi
+  done
+
+  # 插件默认配置必须是空的：填了自己的仓库地址就会随包发给所有人。
+  if [ -f cordis.patch.yml ]; then
+    local filled
+    filled=$(python3 - <<'GUARD_YAML'
+import io, re
+bad = []
+for line in io.open("cordis.patch.yml", encoding="utf-8"):
+    m = re.match(r"\s+(url|path):\s*(.*)$", line)
+    if not m:
+        continue
+    value = m.group(2).strip().strip("'\"")
+    if value:
+        bad.append("      %s = %s" % (m.group(1), value))
+print("\n".join(bad))
+GUARD_YAML
+)
+    if [ -n "$filled" ]; then
+      echo "  ✗ cordis.patch.yml 里有非空默认值，会把自己的配置发给所有人：" >&2
+      printf '%s\n' "$filled" >&2
+      failed=1
+    fi
+  fi
+
+  if [ "$failed" = "0" ]; then
+    echo "  ✓ 未发现个人路径、邮箱、token 或私钥"
+  fi
+  return "$failed"
+}
+
+echo "→ 发布前扫描"
+if ! scan_guard; then
+  echo "扫描未通过，已中止（未提交、未打 tag）。" >&2
+  exit 1
+fi
+
 if [ -z "$MESSAGE" ]; then
   MESSAGE="release: $VERSION"
 fi

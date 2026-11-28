@@ -34,33 +34,37 @@
 
 ## 安装
 
-### 方式一：直接添加（推荐）
+### 方式一：输入 npm 包名（推荐）
 
-**插件 → 添加插件**，把下面任意一个地址粘进去：
+**插件 → 添加插件**，直接输入包名：
+
+```
+dsh-doc-vault
+```
+
+已发布到 [npm](https://www.npmjs.com/package/dsh-doc-vault)，版本固定、安装最快，不需要 git。
+
+命令行等价：
+
+```sh
+dsh plugin --profile desktop add dsh-doc-vault
+```
+
+### 方式二：从 GitHub 安装
+
+想跟随最新提交（或某个具体提交）时用这个。**插件 → 添加插件**，填仓库地址：
 
 ```
 https://github.com/nahyuw/dsh-doc-vault
 ```
 
-也可以写成 `git+https://github.com/nahyuw/dsh-doc-vault.git` 或
-`github:nahyuw/dsh-doc-vault`，三种写法等价。
+三种写法等价：`https://github.com/nahyuw/dsh-doc-vault`、
+`git+https://github.com/nahyuw/dsh-doc-vault.git`、`github:nahyuw/dsh-doc-vault`。
 
-让 Agent 代为执行：
+> 固定版本：`git+https://github.com/nahyuw/dsh-doc-vault.git#<commit>`。
+> 不带提交号的写法跟随默认分支的最新提交。
 
-```
-plugin_manager install_bundle target=https://github.com/nahyuw/dsh-doc-vault
-```
-
-命令行等价：
-
-```sh
-dsh plugin --profile desktop add https://github.com/nahyuw/dsh-doc-vault
-```
-
-> 想固定版本就带上提交号：`git+https://github.com/nahyuw/dsh-doc-vault.git#<commit>`。
-> 不带的写法跟随默认分支的最新提交。
-
-### 方式二：本地目录
+### 方式三：本地目录
 
 把仓库克隆到本地，在 **插件 → 添加插件** 里选这个目录：
 

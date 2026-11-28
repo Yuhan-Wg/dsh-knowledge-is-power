@@ -22,10 +22,14 @@
 `release.sh` 按顺序做：
 
 1. `python3 build.py` 重新生成 `client.js`
-2. 把 `package.json` 的版本改成 `1.1.2`
-3. 提交全部改动
-4. 打注释 tag `v1.1.2`
-5. 带 `--push` 时 `git push origin main --follow-tags`
+2. **发布前扫描**：仓库里混进本机路径、邮箱、token、私钥，或 `cordis.patch.yml`
+   里填了非空默认值，就中止
+3. 把 `package.json` 的版本改成 `1.1.2`
+4. 提交全部改动
+5. 打注释 tag `v1.1.2`
+6. 带 `--push` 时 `git push origin main --follow-tags`
+
+publish 到 npm 另外单独执行，见下方「发布到 npm」。
 
 不带 `--push` 就只提交和打 tag，推送由你手动确认。
 
@@ -44,6 +48,24 @@ git add -A && git commit -m "feat: ..."
 git tag -a v1.1.2 -m "1.1.2"
 git push origin main --follow-tags
 ```
+
+## 发布到 npm
+
+```sh
+npm publish --registry=https://registry.npmjs.org --access public
+```
+
+注意三点：
+
+- 默认 registry 可能是内网镜像，**必须带 `--registry`**
+- 2FA 开了 `auth-and-writes` 时，`npm publish` 要么提示 6 位码（TOTP），要么需要
+  「带 bypass 2FA 的 Granular Access Token」
+- 包名已占用时不能覆盖同版本，改版本号再发
+
+`package.json` 的 `files` 是**白名单**：只发 `index.js`、`client.js`、
+`cordis.patch.yml`、`locale/`、`docs/`、`icon.svg`，加上 npm 自动包含的
+`package.json` / `README.md` / `LICENSE`。`src/`、`vendor/`、`build.py`、
+`release.sh` 都不会进包。
 
 ## 安装地址没有索引层
 
