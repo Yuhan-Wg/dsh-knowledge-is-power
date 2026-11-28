@@ -394,4 +394,4 @@ Token 模式没有 Token 时直接返回「保存后再测试」；SSH 通道复
 - 认证由插件自己管（默认 Access Token，存本机 0600 文件；可切回 Deploy Key），不依赖本机 git 的全局凭据。
 - 划词解释只接 Site 模式的选区；Markdown / RAW 模式保持浏览器原生右键。
 - 两个 AI 功能共用修订弹窗底部的模型选择；首次进入默认 profile 的默认模型，选择存在浏览器 `localStorage`。不同 provider 的速率限制、上下文窗口或按会话路由要求会原样显示在弹窗里。
-- 修订的写入方式随认证方式变化：Access Token 模式提 PR 并自动合并；Deploy Key 模式直接推送到 `main`，要求该分支可写。提交结束和每次刷新都会把本地 clone 强制切回 `main`。
+- 修订的写入方式随认证方式变化：Access Token 模式提 PR 并自动合并；Deploy Key 模式直接推送到 `main`，要求该分支可写，且只适合单会话/单写入者（多窗口并发请改用 Access Token）。提交结束和每次刷新都会把本地 clone 强制切回 `main`。
