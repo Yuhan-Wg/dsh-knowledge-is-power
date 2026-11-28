@@ -435,8 +435,9 @@
 /* Deploy Key mode swaps refresh for a commit button; the dot on its corner
    means the local main holds work that has not been committed or pushed. */
 .kb-commit-btn { position: relative; }
+.kb-commit-btn .kb-commit-glyph { margin-right: 5px; }
 .kb-commit-btn .kb-dot {
-  position: absolute; top: 2px; right: 2px;
+  position: absolute; top: 2px; right: 4px;
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--danger);
   box-shadow: 0 0 0 2px var(--bg-1);

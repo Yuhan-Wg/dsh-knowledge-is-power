@@ -272,9 +272,10 @@ ed25519 密钥对，私钥不出本机，页面只显示公钥指纹和「复制
 
 ### 提交按钮（Deploy Key 模式）
 
-Deploy Key 模式下页面右上角没有刷新按钮，取而代之的是提交按钮（✓）：
+Deploy Key 模式下页面右上角没有刷新按钮，取而代之的是**「✓ 提交」文字按钮**（工作区干净时置灰）：
 
 - 本地 `main` 有未提交的改动、或有还没推送的本地提交时，按钮右上角出现红点，按钮才可点击
+- 在设置里切换 Deploy Key / Access Token 后按钮立即更新，不需要重开页面
 - 点击后：先跑 `scripts/build_index.py`（如果存在），`git add -A` 并提交（提交说明按改动生成，
   形如 `docs: 更新 <文件名> 等 N 个文件`），然后 `git fetch --depth 1 origin main`、
   `git rebase FETCH_HEAD`，最后推送 `main`；推送被非快进拒绝时会重取一次并重试

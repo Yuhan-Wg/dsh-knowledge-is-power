@@ -1035,6 +1035,9 @@ window.__ModuleLoader__.load({
 						});
 						setKeyInfo(out.key || keyInfo);
 						if (out.token) setTokenInfo(out.token);
+						// Let an already-mounted reader switch its header (refresh vs
+						// commit) before the page is remounted.
+						emitConfig(out);
 						// A credential or repository change invalidates the last probe.
 						setCheckResult(null);
 						// The panel keeps its open document and scroll in module scope;
@@ -1559,6 +1562,23 @@ window.__ModuleLoader__.load({
 		   --------------------------------------------------------------- */
 
 		const view = { dir: "", file: "", scrollTop: 0, mode: "html" };
+
+		/**
+		 * Settings and the reader are separate slot components. A saved config
+		 * must reach an already-mounted reader, otherwise switching the auth mode
+		 * would keep the old button until the page remounts.
+		 */
+		const configWatchers = new Set();
+		function emitConfig(config) {
+			if (!config) return;
+			for (const watcher of configWatchers) {
+				try {
+					watcher(config);
+				} catch (e) {
+					/* a listener must never break the save */
+				}
+			}
+		}
 
 		const LAST_FILE_KEY = "doc-vault:last-file";
 		const ASSISTANT_KEY = "doc-vault:assistant";
@@ -2946,6 +2966,21 @@ window.__ModuleLoader__.load({
 				}
 			}, []);
 
+			// The settings page saves through the same module; adopt its result
+			// immediately instead of waiting for a remount.
+			useEffect(() => {
+				const watcher = (next) => setConfig(next);
+				configWatchers.add(watcher);
+				return () => configWatchers.delete(watcher);
+			}, []);
+
+			// Another window may change the source while this panel stays open.
+			useEffect(() => {
+				const onFocus = () => void loadConfig();
+				window.addEventListener("focus", onFocus);
+				return () => window.removeEventListener("focus", onFocus);
+			}, [loadConfig]);
+
 			const loadModels = useCallback(async () => {
 				try {
 					const data = await api("/models");
@@ -3089,12 +3124,6 @@ window.__ModuleLoader__.load({
 					setSyncing(false);
 				}
 			}, [config, refresh, loadFile, t]);
-
-			// Deploy Key work is published by hand; every other mode keeps the
-			// refresh button and its automatic pull.
-			const deployKeyMode = Boolean(
-				config && config.mode === "repo" && config.repo && config.repo.auth === "deploy-key"
-			);
 
 			/**
 			 * Publish the local main on demand: commit every pending change,
@@ -3612,6 +3641,16 @@ window.__ModuleLoader__.load({
 			const isRepo = Boolean(activeRoot && activeRoot.mode && activeRoot.mode !== "local");
 			const readOnly = Boolean(tree && tree.readOnly);
 
+			// Deploy Key work is published by hand; every other mode keeps the
+			// refresh button and its automatic pull. Prefer the auth reported by
+			// the tree poll, so a settings change lands without a page remount.
+			const repoAuth =
+				(tree && typeof tree.auth === "string" && tree.auth) ||
+				(config && config.repo && config.repo.auth) ||
+				"";
+			const deployKeyMode =
+				(isRepo || Boolean(config && config.mode === "repo")) && repoAuth === "deploy-key";
+
 			// Deploy Key mode replaces the refresh button with a commit button;
 			// the tree payload carries the local worktree state for the red dot.
 			const workspace = (tree && tree.workspace) || null;
@@ -3718,7 +3757,7 @@ window.__ModuleLoader__.load({
 									"button",
 									{
 										type: "button",
-										className: "kb-icon-btn kb-commit-btn",
+										className: "kb-btn kb-commit-btn",
 										title: commitTitle,
 										"aria-label": t("commitAction"),
 										disabled: syncing || committing || !pendingCommit,
@@ -3726,9 +3765,10 @@ window.__ModuleLoader__.load({
 									},
 									h(
 										"span",
-										{ className: committing ? "kb-spin-glyph" : "" },
+										{ className: "kb-commit-glyph" + (committing ? " kb-spin-glyph" : "") },
 										committing ? "⟳" : "✓"
 									),
+									committing ? t("committing") : t("commitButton"),
 									pendingCommit ? h("span", { className: "kb-dot", "aria-hidden": "true" }) : null
 							  )
 							: h(
@@ -4215,6 +4255,8 @@ window.__ModuleLoader__.load({
 				privateHeading: "GitHub 仓库地址",
 				syncing: "同步中…",
 				commitAction: "提交并推送",
+				commitButton: "提交",
+				committing: "提交中…",
 				commitTipDirty: "有 {n} 个文件待提交：点击后提交、rebase 并推送",
 				commitTipAhead: "有本地提交尚未推送",
 				commitTipClean: "没有待提交的改动",
@@ -4418,6 +4460,8 @@ window.__ModuleLoader__.load({
 												syncing: "Syncing…",
 				refreshAll: "Refresh",
 				commitAction: "Commit and push",
+				commitButton: "Commit",
+				committing: "Committing…",
 				commitTipDirty: "{n} file(s) to commit: click to commit, rebase and push",
 				commitTipAhead: "Local commits are not pushed yet",
 				commitTipClean: "Nothing to commit",

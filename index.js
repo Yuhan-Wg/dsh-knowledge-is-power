@@ -2688,6 +2688,9 @@ export function apply(ctx, initialConfig) {
       // The Deploy Key page turns the refresh button into a commit button, so
       // the header needs to know whether the work tree holds unpublished work.
       workspace: await workspaceStatus(active),
+      // The header chooses between refresh and commit from this, so another
+      // window's auth change reaches the reader with the next tree poll.
+      auth: settings.mode === 'repo' ? settings.repo.auth : null,
       readOnly: settings.mode === 'repo' && settings.repo.auth === 'none',
       roots: root
         ? [
