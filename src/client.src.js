@@ -1299,7 +1299,9 @@ window.__ModuleLoader__.load({
 
 					row(
 						t("refreshHeading"),
-						t("refreshDesc"),
+						mode === "repo" && (cfg.repo.auth || "token") === "deploy-key"
+							? t("refreshDescDeployKey")
+							: t("refreshDesc"),
 						h(
 							"div",
 							{ className: "kb-row-control" },
@@ -2351,9 +2353,15 @@ window.__ModuleLoader__.load({
 			};
 
 			const plan = proposal && proposal.plan ? proposal.plan : null;
+			const pendingPlan = Boolean(plan && plan.kind === "repo" && plan.mode === "pending");
+			const confirmLabel = pendingPlan ? t("reviseWriteLocal") : t("reviseConfirm");
+			const busyLabel = pendingPlan ? t("reviseWriting") : t("reviseCommitting");
 			const planText = plan
 				? plan.kind === "repo"
-					? t("revisePlanRepo").replace("{base}", plan.base || "main")
+					? (pendingPlan ? t("revisePlanPending") : t("revisePlanRepo")).replace(
+							"{base}",
+							plan.base || "main"
+					  )
 					: t("revisePlanLocal")
 				: "";
 			const stats = proposal
@@ -2375,10 +2383,12 @@ window.__ModuleLoader__.load({
 				const lines = [];
 				if (result.committed) {
 					lines.push({ kind: "ok", text: t("reviseCommitted") + (result.commit ? " " + String(result.commit).slice(0, 7) : "") });
+				} else if (result.pendingCommit) {
+					lines.push({ kind: "ok", text: t("revisePendingCommit") });
 				} else {
 					lines.push({ kind: "warn", text: t("reviseUpdated") + "（" + t("reviseNotCommitted") + "）" });
 				}
-				if (result.branch) lines.push({ kind: "ctx", text: t("reviseBranch") + " " + result.branch });
+				if (result.branch && !result.pendingCommit) lines.push({ kind: "ctx", text: t("reviseBranch") + " " + result.branch });
 				if (result.pushed) {
 					lines.push({ kind: "ok", text: t("revisePushed") + (result.pushedVia ? " (" + result.pushedVia + ")" : "") });
 				} else if (result.committed) {
@@ -2439,7 +2449,7 @@ window.__ModuleLoader__.load({
 								"div",
 								{ className: "kb-loading" },
 								h("span", { className: "kb-spinner" }),
-								t("reviseCommitting")
+								busyLabel
 						  )
 						: null
 				);
@@ -2573,16 +2583,16 @@ window.__ModuleLoader__.load({
 							type: "button",
 							className: "kb-btn kb-btn-primary",
 							disabled: !diffUsable,
-							title: diffUsable ? t("reviseConfirm") : t("reviseDiffBlocked"),
+							title: diffUsable ? confirmLabel : t("reviseDiffBlocked"),
 							onClick: () => void commit(),
 						},
-						t("reviseConfirm")
+						confirmLabel
 					)
 				);
 			} else if (phase === "committing") {
 				footer.push(
 					h("span", { key: "grow", className: "kb-grow" }),
-					h("button", { key: "busy", type: "button", className: "kb-btn", disabled: true }, t("reviseCommitting"))
+					h("button", { key: "busy", type: "button", className: "kb-btn", disabled: true }, busyLabel)
 				);
 			} else {
 				footer.push(
@@ -2896,6 +2906,7 @@ window.__ModuleLoader__.load({
 			const [mode, setMode] = useState(view.mode);
 			const [pickerOpen, setPickerOpen] = useState(false);
 			const [syncing, setSyncing] = useState(false);
+			const [committing, setCommitting] = useState(false);
 			const [syncNotice, setSyncNotice] = useState("");
 			const [error, setError] = useState(null);
 			const [ctxMenu, setCtxMenu] = useState(null);
@@ -3063,6 +3074,8 @@ window.__ModuleLoader__.load({
 						treePaths(data).indexOf(view.file) >= 0;
 					if (stillThere) await loadFile(view.file, true, true);
 					if (syncError) setError(syncError && syncError.message ? syncError.message : String(syncError));
+					else if (action === "local-changes") setSyncNotice(t("syncSkippedDirty"));
+					else if (action === "status-error") setSyncNotice(t("syncSkippedStatus"));
 					else if (action === "up-to-date") setSyncNotice(t("syncUpToDate"));
 					else if (action === "updated" || action === "cloned") setSyncNotice(t("syncDone"));
 					else if (!repoMode) setSyncNotice(t("refreshed"));
@@ -3074,6 +3087,38 @@ window.__ModuleLoader__.load({
 					setSyncing(false);
 				}
 			}, [config, refresh, loadFile, t]);
+
+			// Deploy Key work is published by hand; every other mode keeps the
+			// refresh button and its automatic pull.
+			const deployKeyMode = Boolean(
+				config && config.mode === "repo" && config.repo && config.repo.auth === "deploy-key"
+			);
+
+			/**
+			 * Publish the local main on demand: commit every pending change,
+			 * replay it on top of the remote, then push. Nothing else in this
+			 * mode commits or pushes on its own.
+			 */
+			const commitLocal = useCallback(async () => {
+				if (committing) return;
+				setCommitting(true);
+				setError(null);
+				try {
+					const result = await api("/commit", { method: "POST", body: {} });
+					if (result && result.action === "clean") setSyncNotice(t("commitNothing"));
+					else {
+						setSyncNotice(
+							t("committed") + (result && result.commit ? " " + String(result.commit).slice(0, 7) : "")
+						);
+					}
+					await refresh(true);
+					if (view.file) await loadFile(view.file, true, true);
+				} catch (e) {
+					setError(e && e.message ? e.message : String(e));
+				} finally {
+					setCommitting(false);
+				}
+			}, [committing, refresh, loadFile, t]);
 
 			// A stable prefix keeps generated ids unique inside one document.
 			const docPrefix = useMemo(
@@ -3235,7 +3280,8 @@ window.__ModuleLoader__.load({
 				async (body) => {
 					const hash = body && body.commit ? String(body.commit).slice(0, 7) : "";
 					await refreshAll();
-					setSyncNotice(hash ? t("reviseCommitted") + " " + hash : t("reviseUpdated"));
+					if (body && body.pendingCommit) setSyncNotice(t("revisePendingCommit"));
+					else setSyncNotice(hash ? t("reviseCommitted") + " " + hash : t("reviseUpdated"));
 				},
 				[refreshAll, t]
 			);
@@ -3544,6 +3590,17 @@ window.__ModuleLoader__.load({
 			const isRepo = Boolean(activeRoot && activeRoot.mode && activeRoot.mode !== "local");
 			const readOnly = Boolean(tree && tree.readOnly);
 
+			// Deploy Key mode replaces the refresh button with a commit button;
+			// the tree payload carries the local worktree state for the red dot.
+			const workspace = (tree && tree.workspace) || null;
+			const pendingCommit = Boolean(workspace && (workspace.dirty || workspace.ahead > 0));
+			const commitTitle =
+				workspace && workspace.dirty
+					? t("commitTipDirty").replace("{n}", String(workspace.files || 0))
+					: workspace && workspace.ahead > 0
+					? t("commitTipAhead")
+					: t("commitTipClean");
+
 			// The configured root, and the open document's path relative to it.
 			const defaultPath = (config && config.active && config.active.path) || (activeRoot && activeRoot.path) || "";
 			const defaultName =
@@ -3626,7 +3683,7 @@ window.__ModuleLoader__.load({
 								{
 									type: "button",
 									className: "kb-btn kb-revise-btn",
-									title: t("reviseHint"),
+									title: deployKeyMode ? t("reviseHintPending") : t("reviseHint"),
 									onClick: () => openRevision(""),
 								},
 								h("span", { className: "kb-revise-glyph" }, "✎"),
@@ -3634,18 +3691,36 @@ window.__ModuleLoader__.load({
 						  )
 						: null,
 					defaultPath
-						? h(
-								"button",
-								{
-									type: "button",
-									className: "kb-icon-btn kb-refresh-btn",
-									title: t("refreshAll"),
-									"aria-label": t("refreshAll"),
-									disabled: syncing,
-									onClick: () => void refreshAll(),
-								},
-								h("span", { className: syncing ? "kb-spin-glyph" : "" }, "⟳")
-						  )
+						? deployKeyMode
+							? h(
+									"button",
+									{
+										type: "button",
+										className: "kb-icon-btn kb-commit-btn",
+										title: commitTitle,
+										"aria-label": t("commitAction"),
+										disabled: syncing || committing || !pendingCommit,
+										onClick: () => void commitLocal(),
+									},
+									h(
+										"span",
+										{ className: committing ? "kb-spin-glyph" : "" },
+										committing ? "⟳" : "✓"
+									),
+									pendingCommit ? h("span", { className: "kb-dot", "aria-hidden": "true" }) : null
+							  )
+							: h(
+									"button",
+									{
+										type: "button",
+										className: "kb-icon-btn kb-refresh-btn",
+										title: t("refreshAll"),
+										"aria-label": t("refreshAll"),
+										disabled: syncing,
+										onClick: () => void refreshAll(),
+									},
+									h("span", { className: syncing ? "kb-spin-glyph" : "" }, "⟳")
+							  )
 						: null,
 					h(
 						"div",
@@ -4037,9 +4112,10 @@ window.__ModuleLoader__.load({
 				copied: "已复制",
 				copyFailed: "复制失败，请手动从 ~/.dsh-doc-vault/keys/id_ed25519.pub 取",
 				authHeading: "GitHub 认证",
-				authDescToken: "写入时先提交到 feat 分支，再自动提 PR 合并回 main。",
-				authDescDeployKey: "写入时直接推送到 main，需要 main 的写权限，不创建 PR。",
-				authToken: "Access Token（推荐）",
+				authDescToken: "多人协作：写入先提交到 feat 分支，再自动提 PR 合并回 main。",
+				authDescDeployKey:
+					"只适合私人仓库、单人更新：改动留在本地 main，由你点提交按钮后推送；多人协作请改用 Access Token。",
+				authToken: "Access Token",
 				authDeployKey: "Deploy Key",
 				authNone: "不认证（只读）",
 				authDescNone: "只读取公开仓库，不写入、不提交。",
@@ -4075,7 +4151,7 @@ window.__ModuleLoader__.load({
 				tokenHelpToggle: "第一次配置？如何生成 Token",
 				deployHelpToggle: "第一次配置？如何添加 Deploy Key",
 				deployKeyIntro:
-					"Deploy Key 由本机生成，私钥不出本机，GitHub 只保存公钥；该模式写入会直接推送到默认分支。",
+					"Deploy Key 由本机生成，私钥不出本机，GitHub 只保存公钥；改动会留在本地 main，点右上角提交按钮才会推送。",
 				checkNotRun: "未通过连通性测试，配置不生效",
 				tokenHelpHide: "收起配置说明",
 				tokenReplaceShort: "粘贴新的 Token 覆盖",
@@ -4097,6 +4173,14 @@ window.__ModuleLoader__.load({
 				checkFailed: "测试失败：",
 				privateHeading: "GitHub 仓库地址",
 				syncing: "同步中…",
+				commitAction: "提交并推送",
+				commitTipDirty: "有 {n} 个文件待提交：点击后提交、rebase 并推送",
+				commitTipAhead: "有本地提交尚未推送",
+				commitTipClean: "没有待提交的改动",
+				committed: "已提交并推送",
+				commitNothing: "没有待提交的改动",
+				syncSkippedDirty: "本地有未提交的改动，已跳过同步",
+				syncSkippedStatus: "无法读取本地改动，已跳过同步",
 				refreshAll: "刷新",
 				refreshed: "已刷新",
 				syncUpToDate: "已是最新",
@@ -4107,6 +4191,8 @@ window.__ModuleLoader__.load({
 				modeHint_raw: "文件原始内容，包含自定义标签",
 				refreshHeading: "自动刷新",
 				refreshDesc: "后台定时检查远端是否有新提交，发现更新才拉取内容。手动刷新始终可用。",
+				refreshDescDeployKey:
+					"后台定时检查远端；本地有未提交的改动时不会拉取。Deploy Key 模式下刷新按钮由提交按钮取代。",
 				refreshOff: "关闭",
 				refresh10: "每 10 秒",
 				refresh30: "每 30 秒",
@@ -4134,16 +4220,23 @@ window.__ModuleLoader__.load({
 				reviseSelectionLabel: "选中文字",
 				reviseTitle: "修订文档",
 				reviseHint: "按你的要求修改这篇文档；确认后提交到仓库",
+				reviseHintPending:
+					"按你的要求修改这篇文档；改动写入本地 main，由你用右上角提交按钮推送",
 				revisePlaceholder: "例如：把开头结论改得更直接；补一段关于缓存失效的说明…",
 				reviseGenerate: "生成修订",
 				reviseGenerating: "模型正在按文档站规则修订…",
 				revisePreview: "变更预览",
 				reviseNoDiff: "没有可显示的 diff。",
 				revisePlanRepo: "将基于 {base} 创建新分支，提交并推送后尝试远端合并。",
+				revisePlanPending:
+					"改动写入本地 {base}，不会自动提交；点右上角提交按钮后 rebase 并推送。",
 				revisePlanLocal: "将写入本地目录；如果目录是 git 仓库则提交。",
 				reviseBack: "返回修改",
 				reviseConfirm: "确认提交",
+				reviseWriteLocal: "写入本地",
 				reviseCommitting: "正在提交…",
+				reviseWriting: "正在写入…",
+				revisePendingCommit: "已写入本地 main，点右上角提交按钮推送",
 				reviseCommitted: "已提交",
 				reviseUpdated: "已更新",
 				reviseBranch: "分支",
@@ -4234,10 +4327,10 @@ window.__ModuleLoader__.load({
 				privateHeading: "GitHub repository URL",
 				authHeading: "GitHub credentials",
 				authDescToken:
-					"Writes go to a feat branch first, then a pull request is opened and merged into main.",
+					"Multiple collaborators: writes go to a feat branch first, then a pull request is opened and merged into main.",
 				authDescDeployKey:
-					"Writes are pushed straight to main; requires write access and opens no pull request.",
-				authToken: "Access token (recommended)",
+					"Private repositories with a single writer only: edits stay in local main and are pushed only when you press the commit button. Use an Access token when more than one person updates the repository.",
+				authToken: "Access token",
 				authDeployKey: "Deploy key",
 				authNone: "No auth (read-only)",
 				authDescNone: "Read a public repository only; nothing is written or committed.",
@@ -4273,13 +4366,22 @@ window.__ModuleLoader__.load({
 				tokenHelpToggle: "First time? How to create a token",
 				deployHelpToggle: "First time? How to add a deploy key",
 				deployKeyIntro:
-					"The key pair is generated on this machine and only the public half is stored on GitHub; writes go straight to the default branch.",
+					"The key pair is generated on this machine and only the public half is stored on GitHub; edits stay in local main and are pushed only when you press the commit button.",
 				checkNotRun: "Connectivity not tested; the configuration is not active",
 				tokenHelpHide: "Hide setup steps",
 				tokenReplaceShort: "Paste a new token to replace it",
 				tokenReadOnly:
 					"Token saved, but it is read-only: Contents needs Read and write, otherwise revisions cannot push or merge.",
 												syncing: "Syncing…",
+				refreshAll: "Refresh",
+				commitAction: "Commit and push",
+				commitTipDirty: "{n} file(s) to commit: click to commit, rebase and push",
+				commitTipAhead: "Local commits are not pushed yet",
+				commitTipClean: "Nothing to commit",
+				committed: "Committed and pushed",
+				commitNothing: "Nothing to commit",
+				syncSkippedDirty: "Uncommitted local changes; sync skipped",
+				syncSkippedStatus: "Could not read local changes; sync skipped",
 				syncUpToDate: "Already up to date",
 				syncDone: "Updated",
 				modeMarkdown: "Markdown",
@@ -4288,6 +4390,8 @@ window.__ModuleLoader__.load({
 				modeHint_raw: "The file exactly as it is on disk, tags included",
 				refreshHeading: "Auto refresh",
 				refreshDesc: "Checks the remote for a new commit in the background and only fetches when it moved. Manual refresh always works.",
+				refreshDescDeployKey:
+					"Checks the remote in the background; it does not pull while local changes are uncommitted. In Deploy Key mode the commit button replaces refresh.",
 				refreshOff: "Off",
 				refresh10: "Every 10s",
 				refresh30: "Every 30s",
@@ -4315,16 +4419,23 @@ window.__ModuleLoader__.load({
 				reviseSelectionLabel: "Selected text",
 				reviseTitle: "Revise document",
 				reviseHint: "Tell the model what to change; confirm to commit it to the repository",
+				reviseHintPending:
+					"Tell the model what to change; edits land in local main and you push them with the header commit button",
 				revisePlaceholder: "e.g. make the opening conclusion more direct; add a note about cache invalidation…",
 				reviseGenerate: "Generate revision",
 				reviseGenerating: "The model is revising under the documentation rules…",
 				revisePreview: "Change preview",
 				reviseNoDiff: "No diff is available.",
 				revisePlanRepo: "Create a new branch from {base}, commit, push, then try to merge remotely.",
+				revisePlanPending:
+					"Write to local {base} without committing; the header commit button rebases and pushes.",
 				revisePlanLocal: "Write to the local folder; commit when it is a git repository.",
 				reviseBack: "Back",
 				reviseConfirm: "Commit revision",
+				reviseWriteLocal: "Write locally",
 				reviseCommitting: "Committing…",
+				reviseWriting: "Writing…",
+				revisePendingCommit: "Written to local main; press the header commit button to push",
 				reviseCommitted: "Committed",
 				reviseUpdated: "Updated",
 				reviseBranch: "Branch",

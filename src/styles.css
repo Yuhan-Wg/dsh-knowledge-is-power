@@ -417,6 +417,15 @@
   border-color: var(--fg-3);
 }
 .kb-icon-btn[disabled] { opacity: .35; cursor: default; }
+/* Deploy Key mode swaps refresh for a commit button; the dot on its corner
+   means the local main holds work that has not been committed or pushed. */
+.kb-commit-btn { position: relative; }
+.kb-commit-btn .kb-dot {
+  position: absolute; top: 2px; right: 2px;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--bg-1);
+}
 .kb-spin-glyph {
   display: inline-block;
   animation: kb-spin 0.9s linear infinite;

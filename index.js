@@ -737,6 +737,7 @@ export function apply(ctx, initialConfig) {
     scanning: false,
     syncing: false,
     revising: false,
+    committing: false,
     root: null,
     files: [],
     truncated: false,
@@ -862,6 +863,34 @@ export function apply(ctx, initialConfig) {
     return null
   }
 
+  /**
+   * Local state of a repository clone for the manual-commit flow: the files
+   * that differ from HEAD and whether local commits are ahead of origin/main.
+   * Both are local-only git calls, cheap enough for every /tree request. With a
+   * shallow clone the count can over-report after a depth-1 fetch, so callers
+   * only rely on "ahead > 0" as the signal that a push is still pending.
+   */
+  async function workspaceStatus(root) {
+    if (!root || root.mode !== 'repo') return null
+    const status = await probe('git', ['-C', root.path, 'status', '--porcelain'], { timeout: 20000 })
+    const branch = await probe('git', ['-C', root.path, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+      timeout: 10000,
+    })
+    const ahead = await probe(
+      'git',
+      ['-C', root.path, 'rev-list', '--count', `origin/${MAIN_BRANCH}..HEAD`],
+      { timeout: 20000 },
+    )
+    const files = status.ok ? status.stdout.split('\n').filter((line) => line.trim()).length : 0
+    return {
+      ok: status.ok,
+      dirty: files > 0,
+      files,
+      ahead: ahead.ok ? Number(ahead.stdout.trim()) || 0 : 0,
+      branch: branch.ok ? branch.stdout.trim() : '',
+    }
+  }
+
   async function syncRepo(root) {
     const dest = root.path
     let hasClone = false
@@ -870,6 +899,26 @@ export function apply(ctx, initialConfig) {
       hasClone = true
     } catch {
       hasClone = false
+    }
+
+    // Deploy Key work lives in this clone's main and is published by hand, so a
+    // sync must never force the work tree onto the remote while it holds local
+    // work. The header's commit button does the fetch/rebase/push instead.
+    if (hasClone && root.auth === 'deploy-key') {
+      const local = await workspaceStatus(root)
+      if (!local || !local.ok) {
+        return { action: 'status-error', commit: null, via: 'deploy-key' }
+      }
+      if (local.dirty || local.ahead > 0) {
+        return {
+          action: 'local-changes',
+          commit: null,
+          via: 'deploy-key',
+          dirty: local.dirty,
+          files: local.files,
+          ahead: local.ahead,
+        }
+      }
     }
 
     // Token first when the page is set to token auth; the Deploy Key (with a gh
@@ -1016,6 +1065,8 @@ export function apply(ctx, initialConfig) {
       return { skipped: true, reason: root ? 'local' : 'no-source' }
     }
     if (state.revising) return { skipped: true, reason: 'revising' }
+    // A manual commit owns the work tree; a checkout under it would corrupt it.
+    if (state.committing) return { skipped: true, reason: 'committing' }
 
     if (state.syncing && !opts.force) return { skipped: true, reason: 'busy' }
     state.syncing = true
@@ -1354,6 +1405,200 @@ export function apply(ctx, initialConfig) {
     return { ok: false, message: tail }
   }
 
+  /** Fetch main and replay the local commits on it; abort and report conflicts. */
+  async function rebaseOnRemote(dest, env) {
+    await execFileAsync('git', ['-C', dest, 'fetch', '--depth', '1', 'origin', MAIN_BRANCH], {
+      env,
+      timeout: GIT_TIMEOUT,
+    })
+    const rebased = await probe('git', ['-C', dest, 'rebase', 'FETCH_HEAD'], {
+      env,
+      timeout: GIT_TIMEOUT,
+    })
+    if (rebased.ok) return
+    const detail = sanitizeGitMessage(rebased.stderr || rebased.stdout) || 'rebase 失败'
+    await probe('git', ['-C', dest, 'rebase', '--abort'], { env, timeout: 60000 })
+    throw new Error(
+      '远端在同一处有改动，rebase 没有自动完成；请在本地解决冲突后重试。' +
+        detail.split('\n').slice(-4).join(' '),
+    )
+  }
+
+  /** Push the base branch through the Deploy Key, with the gh fallback. */
+  async function pushMain(dest, root) {
+    const channel = await gitChannel(root)
+    await ensureRemote(dest, channel)
+    const first = await probe('git', ['-C', dest, 'push', 'origin', MAIN_BRANCH], {
+      env: channel.env,
+      timeout: GIT_TIMEOUT,
+    })
+    if (first.ok) return { ok: true, via: channel.name }
+    let message = sanitizeGitMessage(first.stderr || first.stdout)
+    if (channel.name === 'deploy-key' && (await ghReady())) {
+      const second = await probe(
+        'git',
+        ['-C', dest, 'push', `https://github.com/${root.name}.git`, MAIN_BRANCH],
+        { env: await ghEnv(), timeout: GIT_TIMEOUT },
+      )
+      if (second.ok) return { ok: true, via: 'gh' }
+      message = sanitizeGitMessage(second.stderr || second.stdout) || message
+    }
+    return { ok: false, message: message.split('\n').slice(-3).join(' ') }
+  }
+
+  /** The commit message for a hand-made commit: name the first changed doc. */
+  function workspaceCommitMessage(names) {
+    const docs = names.filter((name) => MARKDOWN_EXT.test(name))
+    const picked = docs.length ? docs : names
+    const first = (picked[0] || '').split('/').pop() || '文档'
+    return 'docs: 更新 ' + first + (names.length > 1 ? ` 等 ${names.length} 个文件` : '')
+  }
+
+  /**
+   * Write one confirmed revision into the local main work tree without staging
+   * or committing it. Deploy Key mode publishes only through /commit, which is
+   * the reader's explicit step.
+   */
+  async function stageRevisionInWorkspace(proposal, root) {
+    const dest = root.path
+    const realDest = await fs.realpath(dest)
+    if (!isInside(realDest, proposal.target)) throw new Error('文档路径不在当前来源内')
+    const branch = await probe('git', ['-C', dest, 'rev-parse', '--abbrev-ref', 'HEAD'])
+    const current = branch.ok ? branch.stdout.trim() : ''
+    if (current && current !== MAIN_BRANCH) {
+      throw new Error(`仓库当前在分支 ${current}，Deploy Key 模式只写入本地 ${MAIN_BRANCH}`)
+    }
+    let indexNote = ''
+    try {
+      await writeAtomic(proposal.target, proposal.after, proposal.mode)
+      indexNote = await runBuildIndex(dest, process.env)
+    } catch (error) {
+      await writeAtomic(proposal.target, proposal.before, proposal.mode).catch(() => {})
+      throw error
+    }
+    return {
+      committed: false,
+      pendingCommit: true,
+      commit: '',
+      branch: MAIN_BRANCH,
+      base: MAIN_BRANCH,
+      pushed: false,
+      pushedVia: null,
+      merge: { merged: false, reason: '' },
+      indexNote,
+    }
+  }
+
+  /**
+   * Publish the local main: regenerate the index, commit every change, fetch the
+   * remote base, rebase the local commit(s) onto it, then push. The commit
+   * message is derived from the changed files because the reader asked for a
+   * one-click flow, not another form.
+   */
+  async function commitWorkspace(root) {
+    const dest = root.path
+    const channel = await gitChannel(root)
+    const env = channel.env
+
+    // The whole flow belongs on main: Deploy Key work never leaves it.
+    const branch = await probe('git', ['-C', dest, 'rev-parse', '--abbrev-ref', 'HEAD'], { env })
+    const current = branch.ok ? branch.stdout.trim() : ''
+    if (!current) throw new Error('本地仓库还没有提交，无法提交改动')
+    if (current !== MAIN_BRANCH) {
+      const dirty = await probe('git', ['-C', dest, 'status', '--porcelain'], { env })
+      if (dirty.ok && dirty.stdout.trim()) {
+        throw new Error(`当前在分支 ${current} 且有未提交改动，无法切回 ${MAIN_BRANCH}`)
+      }
+      await execFileAsync('git', ['-C', dest, 'checkout', '-f', MAIN_BRANCH], { env, timeout: 60000 })
+    }
+
+    await ensureRemote(dest, channel)
+
+    const status = await probe('git', ['-C', dest, 'status', '--porcelain'], { env })
+    if (!status.ok) throw new Error('无法读取本地改动：' + sanitizeGitMessage(status.stderr || ''))
+    const changed = status.stdout.split('\n').map((line) => line.trim()).filter(Boolean)
+    const aheadOut = await probe(
+      'git',
+      ['-C', dest, 'rev-list', '--count', `origin/${MAIN_BRANCH}..HEAD`],
+      { env },
+    )
+    const ahead = aheadOut.ok ? Number(aheadOut.stdout.trim()) || 0 : 0
+
+    if (!changed.length && !ahead) {
+      return { action: 'clean', commit: '', files: 0, indexNote: '', pushed: false, pushedVia: null }
+    }
+
+    let commit = ''
+    let indexNote = ''
+    let message = ''
+    if (changed.length) {
+      indexNote = await runBuildIndex(dest, env)
+      await execFileAsync('git', ['-C', dest, 'add', '-A'], { env, timeout: 120000 })
+      const staged = await probe('git', ['-C', dest, 'diff', '--cached', '--name-only'], { env })
+      const names = staged.ok ? staged.stdout.split('\n').map((line) => line.trim()).filter(Boolean) : []
+      if (!names.length) throw new Error('没有可提交的改动')
+      message = workspaceCommitMessage(names)
+      await execFileAsync('git', ['-C', dest, 'commit', '-m', message], { env, timeout: 120000 })
+      const head = await probe('git', ['-C', dest, 'rev-parse', 'HEAD'], { env })
+      commit = head.ok ? head.stdout.trim() : ''
+    }
+
+    // Sync before pushing: the local commit replays on top of whatever landed
+    // on the remote meanwhile. A depth-1 fetch is enough for a shallow clone.
+    await rebaseOnRemote(dest, env)
+
+    let pushed = await pushMain(dest, root)
+    if (!pushed.ok) {
+      // The remote may move between the fetch and the push; one retry keeps the
+      // button useful on a busy repository.
+      await rebaseOnRemote(dest, env)
+      pushed = await pushMain(dest, root)
+    }
+    if (!pushed.ok) {
+      throw new Error('推送失败：' + (pushed.message || '请检查 Deploy Key 是否有 main 的写权限'))
+    }
+
+    const head = await probe('git', ['-C', dest, 'rev-parse', 'HEAD'], { env })
+    const finalCommit = head.ok ? head.stdout.trim() : commit
+    return {
+      action: changed.length ? 'committed' : 'pushed',
+      commit: finalCommit,
+      message,
+      files: changed.length,
+      indexNote,
+      pushed: true,
+      pushedVia: pushed.via,
+    }
+  }
+
+  /** POST /commit — publish the local main made by the Deploy Key workflow. */
+  async function handleCommit(res) {
+    const root = activeRoot(settings)
+    if (!root) return json(res, 400, { error: '还没有配置文档来源' })
+    if (root.mode !== 'repo') return json(res, 400, { error: '只有 GitHub 仓库来源需要提交' })
+    if (root.auth === 'none') return json(res, 403, { error: '只读模式：不会提交' })
+    if (root.auth === 'token') {
+      return json(res, 409, { error: 'Access Token 模式会在修订时自动提交并合并，无需手动提交' })
+    }
+    if (state.committing) return json(res, 409, { error: '提交正在进行中，请稍候' })
+    if (state.revising || state.syncing) {
+      return json(res, 409, { error: '正在同步或修订，请稍后再提交' })
+    }
+    state.committing = true
+    try {
+      const result = await commitWorkspace(root)
+      await scan()
+      json(res, 200, { ok: true, ...result, workspace: await workspaceStatus(root) })
+    } catch (error) {
+      json(res, 500, {
+        error: error && error.message ? error.message : String(error),
+        workspace: await workspaceStatus(root),
+      })
+    } finally {
+      state.committing = false
+    }
+  }
+
   /** Create and merge the PR: REST API when a token is stored, gh otherwise. */
   async function mergeRevision(root, base, branch, title) {
     const channel = await tokenChannel(root)
@@ -1418,14 +1663,14 @@ export function apply(ctx, initialConfig) {
         kind: 'repo',
         base,
         remote: root.name,
-        mode: readOnly ? 'readonly' : missingToken ? 'blocked' : channel.name === 'token' ? 'pr' : 'direct',
+        mode: readOnly ? 'readonly' : missingToken ? 'blocked' : channel.name === 'token' ? 'pr' : 'pending',
         message: readOnly
           ? '只读模式：不会写入仓库'
           : missingToken
-          ? '还没有保存 Token：保存后才能提 PR；也可以切换为 Deploy Key 直接推送'
+          ? '还没有保存 Token：保存后才能提 PR；也可以切换为 Deploy Key 手动提交'
           : channel.name === 'token'
           ? `基于 ${base} 创建 feat 分支，提交并推送后通过 GitHub API 提 PR 并合并`
-          : `直接提交并推送到 ${base}，不创建 PR`,
+          : `改动写入本地 ${base}，不自动提交；点右上角提交按钮后 rebase 并推送`,
       }
     }
     return { kind: 'local', base: '', remote: '', message: '写入本地目录；如果目录是 git 仓库则提交' }
@@ -1441,6 +1686,9 @@ export function apply(ctx, initialConfig) {
     if (root.auth === 'token' && channel.name !== 'token') {
       throw new Error('已选择 Access Token，但还没有保存 Token：请先在设置里保存，或把认证方式切回 Deploy Key')
     }
+    // Deploy Key mode writes into the local main and stops there: no branch, no
+    // commit, no push. The reader publishes with the header's commit button.
+    if (channel.name !== 'token') return stageRevisionInWorkspace(proposal, root)
     const env = channel.env
     await ensureRemote(dest, channel)
     const status = await probe('git', ['-C', dest, 'status', '--porcelain', '--untracked-files=no'], { env })
@@ -1996,6 +2244,7 @@ export function apply(ctx, initialConfig) {
     const proposal = proposals.get(String(body.token || ''))
     if (!proposal) return json(res, 404, { error: '修订稿已过期或不存在，请重新生成' })
     if (state.revising) return json(res, 409, { error: '另一个修订正在提交，请稍候' })
+    if (state.committing) return json(res, 409, { error: '正在提交本地改动，请稍候' })
 
     state.revising = true
     try {
@@ -2022,8 +2271,11 @@ export function apply(ctx, initialConfig) {
           : await commitLocalRevision(proposal, root)
       } finally {
         // A pushed revision branch, a failed push, or a merge error must not
-        // leave the bound clone on anything but main.
-        if (root && root.mode === 'repo') await ensureMainBranch(root)
+        // leave the bound clone on anything but main. Deploy Key revisions stay
+        // uncommitted in the work tree, so forcing the branch would discard them.
+        if (root && root.mode === 'repo' && root.auth !== 'deploy-key') {
+          await ensureMainBranch(root)
+        }
       }
       proposals.delete(proposal.token)
       await scan()
@@ -2410,6 +2662,7 @@ export function apply(ctx, initialConfig) {
     if (url.searchParams.get('refresh') === '1') await scan()
 
     const root = state.root
+    const active = activeRoot(settings)
     json(res, 200, {
       generation: state.generation,
       scannedAt: state.scannedAt,
@@ -2420,6 +2673,9 @@ export function apply(ctx, initialConfig) {
       lastSync: state.lastSync,
       lastPoll: state.lastPoll || null,
       head: state.head,
+      // The Deploy Key page turns the refresh button into a commit button, so
+      // the header needs to know whether the work tree holds unpublished work.
+      workspace: await workspaceStatus(active),
       readOnly: settings.mode === 'repo' && settings.repo.auth === 'none',
       roots: root
         ? [
@@ -2623,7 +2879,7 @@ export function apply(ctx, initialConfig) {
     const root = activeRoot(settings)
     if (!root || root.mode === 'local') return
     // A manual sync, a revision, or a scan already in flight wins; skip this tick.
-    if (state.syncing || state.scanning || state.revising) {
+    if (state.syncing || state.scanning || state.revising || state.committing) {
       state.lastPoll = { at: Date.now(), action: 'skipped' }
       return
     }
@@ -2639,8 +2895,10 @@ export function apply(ctx, initialConfig) {
         commit: result.commit || null,
         via: result.via || null,
       }
-      // Only tell the page when something actually changed.
-      if (result.action !== 'up-to-date' && result.commit !== before) {
+      // Only tell the page when something actually changed. A skipped sync
+      // (busy, local changes, unreadable state) must not bump the generation,
+      // otherwise every tick would reload the open document for nothing.
+      if ((result.action === 'updated' || result.action === 'cloned') && result.commit !== before) {
         state.generation += 1
       }
     } catch (error) {
@@ -2722,6 +2980,7 @@ export function apply(ctx, initialConfig) {
               if (sub === '/token' || sub === '/token/') return await handleTokenSave(req, res)
               if (sub === '/check' || sub === '/check/') return await handleCheck(res)
               if (sub === '/sync' || sub === '/sync/') return await handleSync(res)
+              if (sub === '/commit' || sub === '/commit/') return await handleCommit(res)
               if (sub === '/explain' || sub === '/explain/') return await handleExplain(req, res)
               if (sub === '/revise' || sub === '/revise/') return await handleRevise(req, res)
               if (sub === '/document' || sub === '/document/') return await handleCreateDocument(req, res)

@@ -7,7 +7,7 @@
 | 认证方式 | 写入方式 | 适用场景 |
 |---|---|---|
 | Access Token | 独立工作区 → 分支 → push → PR → 自动合并 | 多会话 / 多窗口、需要隔离冲突、需要 PR 记录 |
-| Deploy Key | 直接提交并推送到默认分支，不建分支、不提 PR | 单会话、单人、仓库简单；**不要并发写** |
+| Deploy Key | 改动先写入本地 `main`，不自动提交；点页面提交按钮后 commit + rebase + push 默认分支，不建分支、不提 PR | 私人仓库、单会话、单人；**不要并发写** |
 | 不认证（只读） | 不写入 | 只读公开仓库 |
 
 下面第 1 节讲为什么多会话不能用直推；第 2 节是 **Access Token 模式**的标准流程；第 3 节是 Deploy Key 模式的边界。
@@ -23,7 +23,7 @@
 
 分支 + PR 的价值不在于 PR 本身，而在于：每个改动基于明确基线、冲突在合并阶段处理、主线始终可发布。
 
-Deploy Key 模式按插件设计就是直推默认分支，**只适合单会话/单写入者**；一旦有多个窗口同时更新，请改用 Access Token 模式，不要用 Deploy Key 并发写。
+Deploy Key 模式把改动先落在本地 `main`，由页面上的提交按钮手动 rebase 后推送默认分支，**只适合私人仓库、单会话/单写入者**；一旦有多个窗口同时更新，请改用 Access Token 模式，不要用 Deploy Key 并发写。
 
 ## Access Token 模式：标准流程（顺序不能反）
 
@@ -70,17 +70,21 @@ git -C "$SHARED" branch -D "$TOPIC" 2>/dev/null || true
 - `git switch -c` 会把未提交改动带到新分支，基线可能已经落后于远端。
 - 之后 PR 合并时再处理冲突，成本更高。
 
-## Deploy Key 模式：只直推默认分支
+## Deploy Key 模式：本地 main + 手动提交
 
-Deploy Key 没有 API 凭据，插件不会（也无法）用它建 PR。选择 Deploy Key 时，修订的写入方式固定为：
+Deploy Key 没有 API 凭据，插件不会（也无法）用它建 PR，而且**修订不会自动提交**。选择 Deploy Key 时：
 
 ```
-fetch 默认分支 → 在默认分支上提交 → push origin <base> → 结束
+修订 → 文件写进本地 main（含索引）→ 不提交
+页面右上角「提交」按钮 → build_index → add -A → commit → fetch → rebase → push main
 ```
 
-- 推送失败时，插件会把提交备份到本地 `docs/backup-*` 分支，再把工作区复位，不会留下脏工作区。
-- 这条路**没有 PR、没有合并冲突的缓冲**，也没有评审和 CI 闸门；主分支受保护时还会被拒绝。
-- 只适合「就我一个在更新」的场景。出现第二个窗口/会话开始写同一个仓库时，立刻改用 Access Token 模式，并遵循下面的并发规则。
+- 本地 `main` 有未提交改动或未推送提交时，按钮右上角出现红点；后台轮询会跳过同步，不覆盖本地工作。
+- 提交说明由插件按改动文件自动生成，没有单独的说明输入框。
+- rebase 冲突时插件中止 rebase、保留本地提交并报错；需要在本机
+  `~/.dsh-doc-vault/repos/<owner>--<repo>` 里手动处理后再点提交。
+- 这条路**没有 PR、没有合并冲突的缓冲**，也没有评审和 CI 闸门；主分支受保护时推送会被拒绝。
+- 只适合「就我一个在更新」的场景。出现第二个窗口/会话开始写同一个仓库时，立刻改用 Access Token 模式。
 - 不要为了用 Deploy Key 而在多个会话里各自 clone 后同时 push 默认分支：仍然会互相 non-fast-forward。
 
 ## 多会话并发规则（Access Token 模式）
@@ -113,7 +117,7 @@ fetch 默认分支 → 在默认分支上提交 → push origin <base> → 结�
 - 修订进行中，后台轮询会跳过同步，避免 `reset --hard` 打断写文件。
 - 但这把锁**不覆盖外部 agent 的手动 git 操作**：修订进行时不要在共享克隆里 checkout / reset / commit。
 - 插件修订的固定顺序：`fetch base → checkout docs/revise-* → 写文件 → build_index → commit → push → PR+merge → 回 base 并删分支`。
-- Deploy Key 模式是「直接提交并推送到默认分支」，没有 PR；多会话场景不要用它写入，保留为只读或备用凭据。
+- Deploy Key 模式的修订只写本地 `main`，点提交按钮才 commit + rebase + push；没有 PR。多会话场景不要用它写入，保留为只读或备用凭据。
 
 ## 提交前自查
 

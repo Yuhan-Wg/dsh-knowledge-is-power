@@ -29,10 +29,11 @@
 - **原始 HTML 走白名单**：只放行 `kbd`、`details`、`br` 这类安全标签，事件属性与 `javascript:` 链接一律剥掉
 - **章节导航只来自 Markdown 原生 `#` / `##`**：一级条目 = `#` 标题，二级条目 = `##` 标题并跟随当前章展开；`###` 及更深只作为正文小标题。不依赖任何自定义标签。
 - **Finder 风格多级目录选择器**，只显示相对路径；放不下的文件名悬停即显示全名。
-- **自动刷新可关**：默认每 30 秒问一次远端 head（可在设置里改 10/30/60/120 秒或关闭），发现新提交才拉取；右上角刷新图标始终可用，修订或新建文档完成后也会自动拉取并重扫。更新过程中保持当前文档打开，扫描/同步的短暂空窗不会把读者踢回空白页。
+- **自动刷新可关**：默认每 30 秒问一次远端 head（可在设置里改 10/30/60/120 秒或关闭），发现新提交才拉取；右上角刷新图标在本地目录 / Access Token 模式下始终可用（Deploy Key 模式下这个位置是提交按钮）。更新过程中保持当前文档打开，扫描/同步的短暂空窗不会把读者踢回空白页。
 - **仓库同步**用浅克隆。默认用 **Access Token** 走 HTTPS：token 存在本机 `~/.dsh-doc-vault/token`（权限 0600），配置里只有认证方式，页面只显示掩码。也可以切回 **Deploy Key**：私钥不离开本机，页面只显示指纹和复制按钮。旧配置没填 token 时会自动回退到 Deploy Key / gh。
 - **划词解释**：Site 模式下选中正文，右键弹出「解释 / 修订 / 复制」，弹窗流式展示模型解释；解释会带上当前章节标题与上下文；「修订」会打开修订弹窗并把选中文字作为引用。修订弹窗底部可以直接选模型，解释和修订共用这个选择。
-- **修订提交**：右上角「修订」输入要求，模型按文档站规则生成修订稿并展示 diff；确认后写回文件并提交，提交结束自动回到 `main` 并拉取一遍。Access Token 模式从 `main` 拉 feat 分支、推送后通过 GitHub API 提 PR 并自动合并；Deploy Key 模式直接推送到 `main`（需要写权限，只适合单会话/单写入者，多窗口并发请用 Access Token）；本地目录模式只提交本地仓库。
+- **修订**：右上角「修订」输入要求，模型按文档站规则生成修订稿并展示 diff；确认后写回文件。Access Token 模式从 `main` 拉 feat 分支、推送后通过 GitHub API 提 PR 并自动合并；Deploy Key 模式只把改动留在本地 `main`，不自动提交（只适合私人仓库、单人更新，多窗口并发请用 Access Token）；本地目录模式提交本地仓库。
+- **Deploy Key 手动提交**：该模式下刷新按钮变成提交按钮，本地有未提交改动时按钮右上角出现红点；点击后生成索引、提交、fetch + rebase 后推送 `main`。提交说明按改动文件自动生成，rebase 冲突会保留本地提交并提示手动解决。
 - **新建文档**：点击目录打开选择器，右上角的蓝色加号打开新建弹窗；只填一个写作要求，模型生成文件名和标题，并读取插件自带的写作 Skill 和文档库根目录的 `README.md`（如有）。模型区可选，默认跟随当前模型；只读模式禁用。
 
 ## 安装
@@ -76,7 +77,7 @@ git clone https://github.com/nahyuw/dsh-doc-vault.git
 dsh plugin --profile desktop add ./dsh-doc-vault
 ```
 
-改动代码后重新跑 `python3 build.py` 生成 `client.js`，再在插件页刷新即可生效。
+改动代码后重新跑 `python3 build.py` 生成 `client.js`，再在插件页刷新即可生效；只改 `index.js`（Host 半边）时，需要重新加载插件或重启 DSH。
 
 ## 配置
 
@@ -87,7 +88,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 | 来源类型 | 本地目录 / GitHub 仓库，二选一 |
 | 本地目录 | 用内置目录选择器挑选；也可在插件顶栏临时浏览别的目录，**不会改动默认目录** |
 | GitHub 仓库 | 填仓库 URL（公开私有都行，`.../tree/main` 也认） |
-| 仓库授权 | 默认填 **Access Token**：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，只授权这个仓库，Contents 与 Pull requests 都选 Read and write。也可切回 Deploy Key：把公钥加到仓库的 Deploy keys，需要写入再勾 Allow write access |
+| 仓库授权 | 默认填 **Access Token**：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，只授权这个仓库，Contents 与 Pull requests 都选 Read and write。也可切回 Deploy Key：把公钥加到仓库的 Deploy keys，需要写入再勾 Allow write access；这一模式只适合私人仓库、单人更新，改动需手动点提交按钮推送 |
 
 设置页的「GitHub 认证」里有同样的步骤和创建入口；保存 token 时会先校验账号和仓库权限，通过后才写盘。
 

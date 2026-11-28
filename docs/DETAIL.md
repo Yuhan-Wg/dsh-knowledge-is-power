@@ -62,7 +62,8 @@ Site 模式的章节头已经显示了标题，卡片里就不重复；Markdown 
 
 ### 同步前先判重
 
-点右上角刷新图标时（以及后台轮询时）先问一句「远端有没有新提交」，**不下载任何对象**：
+点右上角刷新图标时（Deploy Key 模式下这个位置是提交按钮，见上）以及后台轮询时，先问一句
+「远端有没有新提交」，**不下载任何对象**：
 
 每个 tick 只跑一次 `git ls-remote <url> <branch>`；URL 与凭据跟随当前认证方式（token 走
 HTTPS，Deploy Key 走 SSH）。拿到的 sha 与本机 `git rev-parse HEAD` 比：
@@ -70,7 +71,10 @@ HTTPS，Deploy Key 走 SSH）。拿到的 sha 与本机 `git rev-parse HEAD` 比
 - **相同** → `up-to-date`，直接跳过 fetch（实测 0.9s，对比 fetch 的 4.7s）
 - **不同** → 照旧 `fetch --depth 1` + `reset --hard`
 
-`gh auth status` 的结果缓存 60 秒，Deploy Key 回退通道不会每个 tick 都问一次。同步结果带回
+`gh auth status` 的结果缓存 60 秒，Deploy Key 回退通道不会每个 tick 都问一次。
+
+Deploy Key 模式下，本机 `main` 有未提交改动或未推送提交时，同步直接返回 `local-changes`
+并跳过 fetch/checkout，避免覆盖本地工作；只有工作区干净时才跟随远端快进。同步结果带回
 `action` / `commit` / `via`，页面右上角显示当前提交短哈希，同步后提示
 「已是最新」或「已更新」。
 
@@ -251,9 +255,23 @@ Site 模式以「不低于教程网页」为准，而不是逐字节照抄：
 
 也可以切回 **Deploy Key**：首次使用时 Host 在 `~/.dsh-doc-vault/keys/id_ed25519` 生成
 ed25519 密钥对，私钥不出本机，页面只显示公钥指纹和「复制公钥」；仓库是私有的、或者需要写入时，
-把公钥加到仓库的 `Settings → Deploy keys`，需要写入还要勾选 `Allow write access`。该模式没有
-PR 步骤，修订会直接提交并推送到 `main`。这一模式下
-git 走 SSH，写入直接推送到 `main`，不创建 PR。
+把公钥加到仓库的 `Settings → Deploy keys`，需要写入还要勾选 `Allow write access`。这个模式
+**只适合私人仓库、单人更新**：修订只把改动写进本地 `main`，不会自动提交，也没有 PR；右上角的
+刷新按钮会变成**提交按钮**，点它才会提交、rebase 并推送。本地有未提交改动或未推送提交时，
+后台轮询不会拉取远端，避免覆盖本地工作。
+
+### 提交按钮（Deploy Key 模式）
+
+Deploy Key 模式下页面右上角没有刷新按钮，取而代之的是提交按钮（✓）：
+
+- 本地 `main` 有未提交的改动、或有还没推送的本地提交时，按钮右上角出现红点，按钮才可点击
+- 点击后：先跑 `scripts/build_index.py`（如果存在），`git add -A` 并提交（提交说明按改动生成，
+  形如 `docs: 更新 <文件名> 等 N 个文件`），然后 `git fetch --depth 1 origin main`、
+  `git rebase FETCH_HEAD`，最后推送 `main`；推送被非快进拒绝时会重取一次并重试
+- rebase 冲突不会自动解决：中止 rebase，本地提交保留，页面报错并提示先在本地解决冲突
+- 提交期间不跑后台同步；完成后重扫文件并刷新当前文档。`GET /tree` 的 `workspace` 字段
+  （`dirty`、`files`、`ahead`）驱动红点，`POST /commit` 是这条流程的唯一入口
+
 
 旧配置（没有 `repo.auth`）按 Deploy Key 处理；Deploy Key 没配好但本机 `gh` 已登录时，读取会继续回退到
 gh 的凭据通道，这样已有的环境不会因为换认证方式而突然读不到文档。选择 Access Token 但没有保存
@@ -353,7 +371,7 @@ Token 模式没有 Token 时直接返回「保存后再测试」；SSH 通道复
 1. 在底部选模型（默认是当前 profile 的默认模型，解释也共用这个选择）并输入要求；从划词右键「修订」打开时，选中文字会作为引用随请求发送，输入框从空开始；模型按文档站规则（frontmatter 六字段、`#` / `##` 结构、自定义标签、保留具体事实、不写修改记录）生成完整修订稿；
 2. 服务端校验 frontmatter 字段集合、章节标题和「修改记录」章节，并用 `git diff --no-index` 生成 unified diff；
 3. 弹窗展示 diff，确认后才写入文件；
-4. 仓库模式从 `main` checkout 临时分支，写文件、运行 `scripts/build_index.py`（如果存在），只提交文档与生成索引；token 模式推 `docs/revise-*` 分支后调 GitHub REST 创建 PR 并自动 merge；Deploy Key 模式直接在 `main` 上提交并推送，不创建 PR（推送失败会把提交备份到本地 `docs/backup-*` 分支）。**除提交过程外，本地 clone 必须停在 `main`**：成功、失败或异常都会在 `finally` 中切回 `main`；下次刷新也会强制切回；
+4. 仓库模式写文件、运行 `scripts/build_index.py`（如果存在）；token 模式从 `main` checkout 临时分支，只提交文档与生成索引，推 `docs/revise-*` 分支后调 GitHub REST 创建 PR 并自动 merge；Deploy Key 模式只把改动写进本地 `main`，不 checkout 分支、不提交、不推送，由页面右上角的提交按钮决定何时 rebase + 推送。token 流程**除提交过程外，本地 clone 必须停在 `main`**：成功、失败或异常都会在 `finally` 中切回 `main`；Deploy Key 的未提交改动不受这个切回影响；
 5. 本地目录模式写入后，如果目录是 git 仓库就在当前分支提交；不是 git 仓库则只更新文件。
 
 修订稿在内存里保留 30 分钟；确认时会重新读取文件并比对内容哈希，预览后文件被改动会返回 409。修订过程中后台轮询会跳过同步，避免 `reset --hard` 覆盖正在写的内容。
@@ -396,4 +414,5 @@ Token 模式没有 Token 时直接返回「保存后再测试」；SSH 通道复
 - 认证由插件自己管（默认 Access Token，存本机 0600 文件；可切回 Deploy Key），不依赖本机 git 的全局凭据。
 - 划词解释只接 Site 模式的选区；Markdown / RAW 模式保持浏览器原生右键。
 - 两个 AI 功能共用修订弹窗底部的模型选择；首次进入默认 profile 的默认模型，选择存在浏览器 `localStorage`。不同 provider 的速率限制、上下文窗口或按会话路由要求会原样显示在弹窗里。
-- 修订的写入方式随认证方式变化：Access Token 模式提 PR 并自动合并；Deploy Key 模式直接推送到 `main`，要求该分支可写，且只适合单会话/单写入者（多窗口并发请改用 Access Token）。提交结束和每次刷新都会把本地 clone 强制切回 `main`。
+- 修订的写入方式随认证方式变化：Access Token 模式提 PR 并自动合并；Deploy Key 模式只写入本地 `main`，需要用户点提交按钮才 rebase + 推送，只适合私人仓库、单人更新（多窗口并发请改用 Access Token）。
+- Deploy Key 模式的提交说明按改动文件自动生成，没有单独的说明输入框；rebase 冲突时需要用户在本地仓库手动解决，页面会把错误原文带出来。
