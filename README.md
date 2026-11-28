@@ -2,7 +2,7 @@
 
 一个 DeepSeek Harness（DSH）插件：把一堆 Markdown 文档变成**可以像文档站一样浏览的知识库**。
 
-关联一个本地目录或 GitHub 仓库，插件自动扫描其中的 `.md` 文件，提供左侧章节导航、教程风格组件渲染，以及 HTML / Markdown / RAW 三种阅读方式。
+关联一个本地目录或 GitHub 仓库，插件自动扫描其中的 `.md` 文件，提供左侧章节导航、教程风格组件渲染，以及 Site / Markdown / RAW 三种阅读方式。
 
 ```
 ┌─────────────┬──────────────────────────────────────────┐
@@ -22,47 +22,68 @@
 
 - **两种来源，随时切换**：本地目录 / GitHub 仓库（公开私有同一种，用 Deploy Key 认证）。切换时各自的配置互不覆盖。
 - **三种阅读方式**，同一份源文件：
-  - **HTML** —— 按教程风格渲染，支持自定义标签（hero、统计行、目录卡片、提示框、架构图谱、自测题、卡片组）
+  - **Site** —— 按教程风格渲染，支持自定义标签（hero、统计行、目录卡片、提示框、架构图谱、自测题、卡片组）
   - **Markdown** —— 纯 Markdown 预览，自定义标签被剥离，正文一字不丢
   - **RAW** —— 原始文件内容
 - **Markdown 原生语法全覆盖**（两种预览都支持）：ATX / Setext 标题、围栏与缩进代码块、嵌套引用与列表、任务列表、表格、分隔线、链接引用定义、行内 / 引用式 / 自动链接、图片、删除线、硬换行、反斜杠转义
 - **原始 HTML 走白名单**：只放行 `kbd`、`details`、`br` 这类安全标签，事件属性与 `javascript:` 链接一律剥掉
 - **章节导航只来自 Markdown 原生 `#` / `##`**：一级条目 = `#` 标题，二级条目 = `##` 标题并跟随当前章展开；`###` 及更深只作为正文小标题。不依赖任何自定义标签。
 - **Finder 风格多级目录选择器**，只显示相对路径。
-- **全部手动刷新**：没有任何定时器。想更新时自己点刷新。
+- **自动刷新可关**：默认每 30 秒问一次远端 head（可在设置里改 10/30/60/120 秒或关闭），发现新提交才拉取；手动刷新始终可用。
 - **仓库同步**用浅克隆，认证用本机生成的 Deploy Key，私钥不离开本机，页面只显示指纹和复制按钮；本机 `gh` 已登录时自动回退到它的凭据通道。
 
 ## 安装
 
-### 方式一：从插件市场索引安装（可检索）
+### 方式一：直接添加（推荐）
 
-DSH 的 **插件 → Discover** 支持添加插件索引。添加本仓库的索引地址：
+**插件 → 添加插件**，把下面任意一个地址粘进去：
+
+```
+https://github.com/Yuhan-Wg/dsh-knowledge-is-power
+```
+
+也可以写成 `git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git` 或
+`github:Yuhan-Wg/dsh-knowledge-is-power`，三种写法等价。
+
+让 Agent 代为执行：
+
+```
+plugin_manager install_bundle target=https://github.com/Yuhan-Wg/dsh-knowledge-is-power
+```
+
+命令行等价：
+
+```sh
+dsh plugin --profile desktop add https://github.com/Yuhan-Wg/dsh-knowledge-is-power
+```
+
+> 想固定版本就带上提交号：`git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git#<commit>`。
+> 不带的写法跟随默认分支的最新提交。
+
+### 方式二：从插件市场索引安装
+
+DSH 的 **插件 → Discover**（实验性功能，需先在 **插件 → 实验性插件** 里打开
+「自定义插件索引」）支持添加索引源。加上本仓库的索引地址：
 
 ```
 https://raw.githubusercontent.com/Yuhan-Wg/dsh-knowledge-is-power/main/index.json
 ```
 
-或直接用 Git 形式（索引文件在仓库根目录）：
+之后在 Discover 里搜索「知识力量 / Knowledge is Power」即可安装。
 
-```
-git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git
-```
+索引里钉的是**具体提交**，不是分支：列出的版本和装到的代码永远一致。新版本要先更新
+`index.json` 才会出现在这里，步骤见 [docs/RELEASE.md](docs/RELEASE.md)。
 
-添加后即可在 Discover 里搜索「知识力量 / Knowledge」，点安装。
+### 方式三：本地目录
 
-### 方式二：直接安装
+把仓库克隆到本地，在 **插件 → 添加插件** 里选这个目录：
 
-让 Agent 执行：
-
-```
-plugin_manager install_bundle target=git+https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git
+```sh
+git clone https://github.com/Yuhan-Wg/dsh-knowledge-is-power.git
+dsh plugin --profile desktop add ./dsh-knowledge-is-power
 ```
 
-或在 **插件 → 添加插件** 里填入上面的安装地址。
-
-### 方式三：本地目录安装
-
-把仓库克隆到本地，然后在 **插件 → 添加插件** 里选择这个目录。
+改动代码后重新跑 `python3 build.py` 生成 `client.js`，再在插件页刷新即可生效。
 
 ## 配置
 
@@ -80,9 +101,9 @@ plugin_manager install_bundle target=git+https://github.com/Yuhan-Wg/dsh-knowled
 | 文档 | 内容 |
 |---|---|
 | [docs/TAGS.md](docs/TAGS.md) | **自定义标签完整语法参考**（每个标签的模板、属性、真实用例） |
-| [docs/MARKDOWN.md](docs/MARKDOWN.md) | 怎样写出符合本插件渲染要求的 Markdown 文档 |
 | [docs/DETAIL.md](docs/DETAIL.md) | 插件功能细节与实现说明 |
-| [.agents/skills/](.agents/skills/) | 给 Agent 用的写作 Skill：装进 DSH 后可直接让它按规范产出文档 |
+| [docs/RELEASE.md](docs/RELEASE.md) | **发版流程**：改索引、两次提交、常见坑 |
+| [.agents/skills/](.agents/skills/) | 写作 Skill：怎样写出符合本插件渲染要求的 Markdown，装进 DSH 后可直接让 Agent 按规范产出 |
 
 ## 装上写作 Skill
 
@@ -94,6 +115,15 @@ plugin_manager install_bundle target=git+https://github.com/Yuhan-Wg/dsh-knowled
 cp -R .agents/skills/knowledge-is-power-markdown <你的项目>/.agents/skills/
 # 或者放到全局：~/.dsh/skills/
 ```
+
+## 发版
+
+```sh
+./release.sh 1.1.1 -m "feat: 这次改了什么" --push
+```
+
+一条命令完成：构建 → 改版本 → 提交代码 → 重写 `index.json` → 提交索引 → 推送。
+细节和手动做法见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 ## 开发
 

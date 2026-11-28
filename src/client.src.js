@@ -946,7 +946,12 @@ window.__ModuleLoader__.load({
 			const pickDirectory = props && props.pickDirectory;
 			const t = props && props.t ? props.t : (key) => key;
 
-			const [cfg, setCfg] = useState({ mode: "local", local: { name: "", path: "" }, repo: { url: "" } });
+			const [cfg, setCfg] = useState({
+				mode: "local",
+				local: { name: "", path: "" },
+				repo: { url: "" },
+				refresh: { interval: 30 },
+			});
 			const [keyInfo, setKeyInfo] = useState(null);
 			const [checking, setChecking] = useState(false);
 			const [checkResult, setCheckResult] = useState(null);
@@ -968,6 +973,7 @@ window.__ModuleLoader__.load({
 							mode: next.mode || "local",
 							local: next.local || { name: "", path: "" },
 							repo: next.repo || { url: "" },
+							refresh: next.refresh || { interval: 30 },
 						});
 						setKeyInfo(next.key || null);
 					} catch (e) {
@@ -993,6 +999,7 @@ window.__ModuleLoader__.load({
 							mode: out.mode || next.mode,
 							local: out.local || next.local,
 							repo: out.repo || next.repo,
+							refresh: out.refresh || next.refresh,
 						});
 						setKeyInfo(out.key || keyInfo);
 						// The panel keeps its open document and scroll in module scope;
@@ -1153,6 +1160,36 @@ window.__ModuleLoader__.load({
 								["local", t("modeLocal")],
 								["repo", t("modeRepo")],
 							].map((pair) => h("option", { key: pair[0], value: pair[0] }, pair[1]))
+						)
+					),
+
+					row(
+						t("refreshHeading"),
+						t("refreshDesc"),
+						h(
+							"div",
+							{ className: "kb-row-control" },
+							h(
+								"select",
+								{
+									className: "kb-input kb-select kb-interval",
+									value: String(cfg.refresh && cfg.refresh.interval ? cfg.refresh.interval : 0),
+									disabled: Boolean(busy),
+									onChange: (e) => {
+										const interval = Number(e.target.value);
+										const next = { ...cfg, refresh: { interval } };
+										setCfg(next);
+										void persist(next);
+									},
+								},
+								[
+									["0", t("refreshOff")],
+									["10", t("refresh10")],
+									["30", t("refresh30")],
+									["60", t("refresh60")],
+									["120", t("refresh120")],
+								].map((pair) => h("option", { key: pair[0], value: pair[0] }, pair[1]))
+							)
 						)
 					),
 
@@ -1616,9 +1653,11 @@ window.__ModuleLoader__.load({
 			const [mode, setMode] = useState(view.mode);
 			const [pickerOpen, setPickerOpen] = useState(false);
 			const [syncing, setSyncing] = useState(false);
+			const [syncNotice, setSyncNotice] = useState("");
 			const [error, setError] = useState(null);
 
 			const viewRef = useRef(null);
+			const generationRef = useRef(0);
 			const restored = useRef(false);
 			const booted = useRef(false);
 			// The anchor handler outlives any single render, so it reads the live
@@ -1653,6 +1692,7 @@ window.__ModuleLoader__.load({
 				try {
 					const data = await api("/tree" + (force ? "?refresh=1" : ""));
 					setTree(data);
+					if (data) generationRef.current = data.generation;
 					setError(data.error || null);
 					// Switching the source (GitHub repo <-> local folder) leaves
 					// view.file pointing at a path that no longer exists. Drop it
@@ -1906,6 +1946,11 @@ window.__ModuleLoader__.load({
 				view.scrollTop = 0;
 			}, [docPath]);
 
+			// Which commit the clone sits on, for the header chip.
+			const head = (tree && tree.head) || null;
+			const commit = head && head.commit ? head.commit : "";
+			const shortCommit = commit ? commit.slice(0, 7) : "";
+
 			const html = useMemo(() => {
 				if (!activeSection) return "";
 				const rendered = activeSection.blocks
@@ -1997,6 +2042,40 @@ window.__ModuleLoader__.load({
 			}, [refresh, loadFile]);
 
 			/**
+			 * Background refresh: the Host polls the remote on its own interval
+			 * and bumps the generation when the file set changed. This only reads
+			 * the cached tree, so it costs nothing when nothing moved.
+			 */
+			useEffect(() => {
+				const seconds = (config && config.refresh && config.refresh.interval) || 0;
+				if (!seconds) return undefined;
+				let alive = true;
+				const tick = async () => {
+					if (!alive) return;
+					try {
+						const data = await api("/tree");
+						if (!alive || !data) return;
+						setTree(data);
+						const changed = data.generation !== generationRef.current;
+						generationRef.current = data.generation;
+						if (changed) {
+							setError(data.error || null);
+							// The list changed under us; reload the open file so the
+							// reader never shows a stale copy.
+							if (view.file) await loadFile(view.file, true);
+						}
+					} catch (e) {
+						// A failed poll is not worth a banner; the next tick retries.
+					}
+				};
+				const timer = setInterval(() => void tick(), seconds * 1000);
+				return () => {
+					alive = false;
+					clearInterval(timer);
+				};
+			}, [config, loadFile]);
+
+			/**
 			 * Browsing never changes the configured root. The picker is a
 			 * read-only explorer; picking a file only opens it.
 			 */
@@ -2011,7 +2090,12 @@ window.__ModuleLoader__.load({
 			const syncNow = useCallback(async () => {
 				setSyncing(true);
 				try {
-					await api("/sync", { method: "POST", body: {} });
+					const result = await api("/sync", { method: "POST", body: {} });
+					// Say plainly whether the fetch was skipped because nothing moved.
+					const action = result && result.sync ? result.sync.action : "";
+					if (action === "up-to-date") setSyncNotice(t("syncUpToDate"));
+					else if (action === "updated" || action === "cloned") setSyncNotice(t("syncDone"));
+					else setSyncNotice("");
 					await refresh(true);
 				} catch (e) {
 					setError(e && e.message ? e.message : String(e));
@@ -2091,6 +2175,19 @@ window.__ModuleLoader__.load({
 						  )
 						: null,
 					h("span", { className: "kb-grow" }),
+					syncNotice
+						? h("span", { className: "kb-sync-note" }, syncNotice)
+						: null,
+					commit
+						? h(
+								"span",
+								{
+									className: "kb-commit",
+									title: (head.branch || "") + " · " + head.commit,
+								},
+								shortCommit
+						  )
+						: null,
 					isRepo
 						? h(
 								"button",
@@ -2107,7 +2204,7 @@ window.__ModuleLoader__.load({
 						"div",
 						{ className: "kb-seg" },
 						[
-							["html", "HTML"],
+							["html", "Site"],
 							["markdown", t("modeMarkdown")],
 							["raw", "RAW"],
 						].map((pair) =>
@@ -2387,10 +2484,19 @@ window.__ModuleLoader__.load({
 				checkFailed: "测试失败：",
 				privateHeading: "GitHub 仓库地址",
 				syncing: "同步中…",
+				syncUpToDate: "已是最新",
+				syncDone: "已更新",
 				modeMarkdown: "Markdown",
 				modeHint_html: "按教程标签渲染（目录、提示框、图谱、自测）",
 				modeHint_markdown: "Markdown 源码，已隐藏自定义标签",
 				modeHint_raw: "文件原始内容，包含自定义标签",
+				refreshHeading: "自动刷新",
+				refreshDesc: "后台定时检查远端是否有新提交，发现更新才拉取内容。手动刷新始终可用。",
+				refreshOff: "关闭",
+				refresh10: "每 10 秒",
+				refresh30: "每 30 秒",
+				refresh60: "每 60 秒",
+				refresh120: "每 120 秒",
 				rescan: "重新扫描",
 				sync: "同步仓库",
 			},
@@ -2465,6 +2571,8 @@ window.__ModuleLoader__.load({
 				tokenKindClassic: "account-wide",
 				tokenRejected: "The token cannot read this repository",
 				syncing: "Syncing…",
+				syncUpToDate: "Already up to date",
+				syncDone: "Updated",
 				modeMarkdown: "Markdown",
 				modeHint_html: "按教程标签渲染（目录、提示框、图谱、自测）",
 				modeHint_markdown: "Markdown 源码，已隐藏自定义标签",
@@ -2473,6 +2581,13 @@ window.__ModuleLoader__.load({
 				modeHint_html: "Rendered with the tutorial tags: callouts, graphs, quizzes",
 				modeHint_markdown: "Markdown source with the custom tags hidden",
 				modeHint_raw: "The file exactly as it is on disk, tags included",
+				refreshHeading: "Auto refresh",
+				refreshDesc: "Checks the remote for a new commit in the background and only fetches when it moved. Manual refresh always works.",
+				refreshOff: "Off",
+				refresh10: "Every 10s",
+				refresh30: "Every 30s",
+				refresh60: "Every 60s",
+				refresh120: "Every 120s",
 				rescan: "Rescan",
 				sync: "Sync repository",
 			},

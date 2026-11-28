@@ -34,6 +34,9 @@ const SKIP_DIRS = new Set([
   '.next', '.nuxt', '.cache', '.venv', 'venv', '__pycache__',
   'target', 'vendor', '.idea', '.vscode',
 ])
+const MIN_INTERVAL = 10
+const MAX_INTERVAL = 120
+const DEFAULT_INTERVAL = 30
 const MAX_FILES = 5000
 const MAX_DEPTH = 12
 const MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -160,6 +163,9 @@ function readSettings(config) {
     : ''
   const url =
     typeof raw.repo?.url === 'string' ? raw.repo.url : typeof migrated === 'string' ? migrated : ''
+  // 0 disables the background poll; the UI offers 10..120.
+  let interval = Number.isFinite(raw.refresh?.interval) ? Math.round(raw.refresh.interval) : DEFAULT_INTERVAL
+  if (interval !== 0) interval = Math.min(MAX_INTERVAL, Math.max(MIN_INTERVAL, interval))
   return {
     mode,
     local: {
@@ -167,6 +173,7 @@ function readSettings(config) {
       path: typeof raw.local?.path === 'string' ? raw.local.path : '',
     },
     repo: { url },
+    refresh: { interval },
   }
 }
 
@@ -298,6 +305,8 @@ export function apply(ctx, initialConfig) {
     lastScanMs: 0,
     error: null,
     lastSync: null,
+    lastPoll: null,
+    head: null,
   }
 
 
@@ -319,12 +328,47 @@ export function apply(ctx, initialConfig) {
     }
   }
 
-  /** Whether gh exists and is signed in. */
+  /**
+   * Whether gh exists and is signed in. Cached briefly: a single sync used to
+   * ask twice, paying `gh auth status` every time.
+   */
+  let ghCache = { at: 0, ok: false }
   async function ghReady() {
+    if (Date.now() - ghCache.at < 60000) return ghCache.ok
     const version = await probe('gh', ['--version'])
-    if (!version.ok) return false
-    const auth = await probe('gh', ['auth', 'status'])
-    return auth.ok
+    let ok = false
+    if (version.ok) {
+      const auth = await probe('gh', ['auth', 'status'])
+      ok = auth.ok
+    }
+    ghCache = { at: Date.now(), ok }
+    return ok
+  }
+
+  /** The commit the clone is currently sitting on, or null when there is none. */
+  async function localHead(dest) {
+    const out = await probe('git', ['-C', dest, 'rev-parse', 'HEAD'])
+    const sha = out.ok ? out.stdout.trim() : ''
+    if (!/^[0-9a-f]{40}$/.test(sha)) return null
+    const branch = await probe('git', ['-C', dest, 'rev-parse', '--abbrev-ref', 'HEAD'])
+    return { commit: sha, branch: branch.ok ? branch.stdout.trim() : '' }
+  }
+
+  /**
+   * The remote's head commit through git alone: one ref advertisement, no
+   * objects. This is what the background poll runs, so it stays a single
+   * `ls-remote` per interval and never touches the REST API.
+   */
+  async function remoteHead(root, branch) {
+    const want = branch || 'HEAD'
+    const env = await sshEnv()
+    const remote = await probe('git', ['ls-remote', root.repo, want], { env })
+    if (remote.ok) {
+      const line = remote.stdout.split('\n').find((row) => row.trim())
+      const sha = line ? line.trim().split(/\s+/)[0] : ''
+      if (/^[0-9a-f]{40}$/.test(sha)) return { commit: sha, via: 'ls-remote' }
+    }
+    return null
   }
 
   async function syncRepo(root) {
@@ -339,13 +383,24 @@ export function apply(ctx, initialConfig) {
 
     // Try the Deploy Key first; fall back to gh only when it is clearly the
     // credential that is missing, not when the repository itself is absent.
+    const ghOk = await ghReady()
     const channels = [{ name: 'deploy-key', env: await sshEnv(), url: root.repo }]
-    if (await ghReady()) {
+    if (ghOk) {
       channels.push({
         name: 'gh',
         env: await ghEnv(),
         url: `https://github.com/${root.name}.git`,
       })
+    }
+
+    // A cheap look first: when the clone already sits on the remote's head there
+    // is nothing to fetch, and a fetch would still pay the same handshake.
+    if (hasClone) {
+      const local = await localHead(dest)
+      const remote = await remoteHead(root, local && local.branch)
+      if (local && remote && local.commit === remote.commit) {
+        return { action: 'up-to-date', commit: local.commit, remote: remote.commit, via: remote.via }
+      }
     }
 
     let lastError = null
@@ -369,7 +424,8 @@ export function apply(ctx, initialConfig) {
             env: channel.env,
             timeout: 60000,
           })
-          return 'updated'
+          const after = await localHead(dest)
+          return { action: 'updated', commit: after ? after.commit : null, via: channel.name }
         }
 
         await fs.mkdir(join(homedir(), '.dsh-knowledge-is-power', 'repos'), { recursive: true })
@@ -377,7 +433,8 @@ export function apply(ctx, initialConfig) {
           env: channel.env,
           timeout: GIT_TIMEOUT,
         })
-        return 'cloned'
+        const after = await localHead(dest)
+        return { action: 'cloned', commit: after ? after.commit : null, via: channel.name }
       } catch (error) {
         lastError = error
         const detail = (error && (error.stderr || error.message)) || ''
@@ -417,6 +474,14 @@ export function apply(ctx, initialConfig) {
           state.generation += 1
         }
       }
+      // The page shows which commit the clone sits on, so it can tell whether a
+      // sync actually changed anything.
+      if (root && root.mode !== 'local') {
+        const head = await localHead(root.path)
+        state.head = head ? { commit: head.commit, branch: head.branch } : null
+      } else {
+        state.head = null
+      }
       state.scannedAt = Date.now()
     } catch (error) {
       state.error = error && error.message ? error.message : String(error)
@@ -441,10 +506,23 @@ export function apply(ctx, initialConfig) {
     if (state.syncing && !opts.force) return { skipped: true, reason: 'busy' }
     state.syncing = true
     try {
-      const action = await syncRepo(root)
-      state.lastSync = { at: Date.now(), action, name: root.name }
+      const result = await syncRepo(root)
+      state.lastSync = {
+        at: Date.now(),
+        action: result.action,
+        commit: result.commit || null,
+        via: result.via || null,
+        name: root.name,
+      }
       await scan()
-      return { ok: true, action, path: root.path, name: root.name }
+      return {
+        ok: true,
+        action: result.action,
+        commit: result.commit || null,
+        via: result.via || null,
+        path: root.path,
+        name: root.name,
+      }
     } finally {
       state.syncing = false
     }
@@ -461,15 +539,19 @@ export function apply(ctx, initialConfig) {
       mode: next.mode,
       local: next.local,
       repo: next.repo,
+      refresh: next.refresh,
     }
     await editor.edit(entry, () => candidate)
     return candidate
   }
 
   function applySettings(next) {
+    const previous = (settings.refresh && settings.refresh.interval) || 0
     settings = readSettings(next)
     state.lastScanMs = 0
     state.signature = null
+    // The interval may have changed; a running timer keeps the old period.
+    if (((settings.refresh && settings.refresh.interval) || 0) !== previous) startPolling()
     void scan()
   }
 
@@ -686,6 +768,7 @@ export function apply(ctx, initialConfig) {
       mode: settings.mode,
       local: settings.local,
       repo: settings.repo,
+      refresh: settings.refresh,
       key: await publicKeyPayload(),
       active: root
         ? { mode: root.mode, name: root.name, path: root.path, repo: root.repo || null }
@@ -706,6 +789,8 @@ export function apply(ctx, initialConfig) {
       syncing: state.syncing,
       error: state.error,
       lastSync: state.lastSync,
+      lastPoll: state.lastPoll || null,
+      head: state.head,
       roots: root
         ? [
             {
@@ -849,6 +934,7 @@ export function apply(ctx, initialConfig) {
       mode,
       local: body.local !== undefined ? body.local : settings.local,
       repo: body.repo !== undefined ? body.repo : settings.repo,
+      refresh: body.refresh !== undefined ? body.refresh : settings.refresh,
     })
 
     // Settings are saved whatever they currently say: a half-filled source is a
@@ -883,6 +969,68 @@ export function apply(ctx, initialConfig) {
       json(res, 500, { error: error && error.message ? error.message : String(error) })
     }
   }
+
+  /**
+   * Background poll: ask the remote for its head on an interval, and only fetch
+   * when it moved. One `ls-remote` per tick, so the remote sees a single SSH
+   * connection — the same cost as opening the page, not a clone.
+   */
+  let pollTimer = null
+  let polling = false
+
+  async function pollOnce() {
+    if (polling) return
+    const root = activeRoot(settings)
+    if (!root || root.mode === 'local') return
+    // A manual sync or a scan already in flight wins; skip this tick.
+    if (state.syncing || state.scanning) {
+      state.lastPoll = { at: Date.now(), action: 'skipped' }
+      return
+    }
+
+    polling = true
+    try {
+      const before = state.head && state.head.commit
+      const result = await syncActive({ force: true })
+      if (!result || !result.ok) return
+      state.lastPoll = {
+        at: Date.now(),
+        action: result.action,
+        commit: result.commit || null,
+        via: result.via || null,
+      }
+      // Only tell the page when something actually changed.
+      if (result.action !== 'up-to-date' && result.commit !== before) {
+        state.generation += 1
+      }
+    } catch (error) {
+      state.lastPoll = { at: Date.now(), action: 'error', error: String((error && error.message) || error) }
+    } finally {
+      polling = false
+    }
+  }
+
+  function stopPolling() {
+    if (pollTimer) clearInterval(pollTimer)
+    pollTimer = null
+  }
+
+  function startPolling() {
+    stopPolling()
+    const seconds = settings.refresh && settings.refresh.interval
+    if (!seconds) return
+    pollTimer = setInterval(() => void pollOnce(), seconds * 1000)
+    // Never hold the process open on its own account.
+    if (pollTimer.unref) pollTimer.unref()
+  }
+
+  startPolling()
+  // The startup scan is already walking the disk; polling now would bail out on
+  // `state.scanning` and skip the first tick entirely.
+  const firstPoll = setTimeout(() => void pollOnce(), 5000)
+  if (firstPoll.unref) firstPoll.unref()
+
+  ctx.effect(() => () => stopPolling())
 
   ctx.effect(() =>
     ctx.webServer.register({
