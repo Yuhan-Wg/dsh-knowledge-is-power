@@ -69,7 +69,7 @@ DSH 的 **插件 → Discover**（实验性功能，需先在 **插件 → 实�
 https://raw.githubusercontent.com/Yuhan-Wg/dsh-doc-vault/main/index.json
 ```
 
-之后在 Discover 里搜索「知识力量 / Knowledge is Power」即可安装。
+之后在 Discover 里搜索「文档仓 / Doc Vault」即可安装。
 
 索引里钉的是**具体提交**，不是分支：列出的版本和装到的代码永远一致。新版本要先更新
 `index.json` 才会出现在这里，步骤见 [docs/RELEASE.md](docs/RELEASE.md)。
@@ -87,7 +87,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 
 ## 配置
 
-配置在**全局设置**里（左下角头像 →「设置」→「知识力量」），不在插件页面内。
+配置在**全局设置**里（左下角头像 →「设置」→「文档仓」），不在插件页面内。
 
 | 配置项 | 说明 |
 |---|---|

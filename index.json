@@ -1,12 +1,12 @@
 {
   "format": 1,
   "title": {
-    "en": "Knowledge is Power",
-    "zh": "知识力量"
+    "en": "Doc Vault · plugin index",
+    "zh": "文档仓 · 插件索引"
   },
   "description": {
-    "en": "Plugins that turn Markdown collections into browsable knowledge bases inside DeepSeek Harness.",
-    "zh": "把 Markdown 文档集变成 DSH 内可浏览知识库的插件。"
+    "en": "Doc Vault — turns a folder or GitHub repository of Markdown into a browsable vault inside DeepSeek Harness.",
+    "zh": "文档仓 —— 把本地目录或 GitHub 仓库里的 Markdown 变成 DSH 内可浏览的文档仓。"
   },
   "metadata": {
     "categories": {
