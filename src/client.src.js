@@ -46,20 +46,112 @@ window.__ModuleLoader__.load({
 				if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
 				const blankBefore = i === 0 || !lines[i - 1].trim();
 				if (!inFence && blankBefore && line.trim() === "---") {
-					let j = i + 1;
-					while (j < lines.length && lines[j].trim() !== "---") {
-						if (!/^[A-Za-z_][\w-]*:\s*/.test(lines[j])) break;
-						j++;
-					}
-					if (j < lines.length && lines[j].trim() === "---" && j > i + 1) {
-						i = j + 1;
-						continue;
+					// Scan to the closing fence instead of insisting every line be a
+					// key: `scope: |-` and friends carry multi-line values, and
+					// stopping at the first such line left the whole block in the body.
+					const head = lines[i + 1];
+					if (head && /^[A-Za-z_][\w-]*:\s*/.test(head)) {
+						let j = i + 1;
+						let closed = -1;
+						while (j < lines.length) {
+							if (lines[j].trim() === "---") {
+								closed = j;
+								break;
+							}
+							// A heading or a fence means this was not frontmatter.
+							if (/^\s*#{1,6}\s/.test(lines[j]) || /^\s*(```|~~~)/.test(lines[j])) break;
+							j++;
+						}
+						if (closed > i + 1) {
+							i = closed + 1;
+							continue;
+						}
 					}
 				}
 				out.push(line);
 				i++;
 			}
 			return out.join("\n");
+		}
+
+		/**
+		 * Read the document's own frontmatter into fields.
+		 *
+		 * A merged file carries one block per chapter; the first one describes the
+		 * document, so that is the one used for the header.
+		 */
+		function parseFrontmatter(text) {
+			const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+			if (!lines.length || lines[0].trim() !== "---") return null;
+			let end = -1;
+			for (let i = 1; i < lines.length; i += 1) {
+				if (lines[i].trim() === "---") {
+					end = i;
+					break;
+				}
+			}
+			if (end < 2) return null;
+
+			const fields = [];
+			let current = null;
+			for (let i = 1; i < end; i += 1) {
+				const line = lines[i];
+				const match = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
+				if (match) {
+					const raw = match[2].trim();
+					const block = /^[|>][+-]?$/.test(raw);
+					current = { key: match[1], value: block ? [] : raw, block };
+					fields.push(current);
+					continue;
+				}
+				// Continuation of a block scalar (indented) or a wrapped value.
+				if (current && current.block && line.trim()) current.value.push(line.trim());
+			}
+
+			const tidy = (value) => {
+				if (Array.isArray(value)) return value.join(" ");
+				let text = String(value || "").trim();
+				if (/^\[.*\]$/.test(text)) {
+					return text
+						.slice(1, -1)
+						.split(",")
+						.map((item) => item.trim().replace(/^["']|["']$/g, ""))
+						.filter(Boolean);
+				}
+				return text.replace(/^["']|["']$/g, "");
+			};
+
+			const result = {};
+			for (const field of fields) result[field.key] = tidy(field.value);
+			return result;
+		}
+
+		/** The metadata header shown above a document's body. */
+		function frontmatterHtml(meta, withTitle) {
+			if (!meta) return "";
+			const esc = (v) => PiMD.esc(String(v == null ? "" : v));
+			const parts = [];
+			// HTML mode already prints the chapter title above the body, so the card
+			// must not repeat it; Markdown has no such heading and needs it here.
+			if (withTitle && meta.title) parts.push('<h1 class="kb-meta-title">' + esc(meta.title) + "</h1>");
+			if (meta.tags && meta.tags.length) {
+				parts.push(
+					'<div class="kb-meta-tags">' +
+						meta.tags.map((tag) => '<span class="kb-meta-tag">' + esc(tag) + "</span>").join("") +
+						"</div>"
+				);
+			}
+			const gauges = [];
+			if (meta.genre) gauges.push(esc(meta.genre));
+			if (meta.created) gauges.push("创建 " + esc(meta.created));
+			if (meta.updated) gauges.push("更新 " + esc(meta.updated));
+			if (gauges.length) parts.push('<div class="kb-meta-line">' + gauges.join(" · ") + "</div>");
+			if (meta.scope) {
+				const flat = String(meta.scope).replace(/\s+/g, " ").trim();
+				parts.push('<p class="kb-meta-scope">' + PiMD.inline(flat) + "</p>");
+			}
+			if (!parts.length) return "";
+			return '<div class="kb-meta">' + parts.join("") + "</div>";
 		}
 
 		function stripCustomTags(markdown) {
@@ -102,7 +194,8 @@ window.__ModuleLoader__.load({
 
 			return text
 				.split("\n")
-				.map((line) => line.replace(/[ \t]+$/, ""))
+				// Keep a trailing double space: it is a Markdown hard line break.
+				.map((line) => (/ {2,}$/.test(line) ? line.replace(/[ \t]+$/, "  ") : line.replace(/[ \t]+$/, "")))
 				.join("\n")
 				.replace(/\n{3,}/g, "\n\n")
 				.trim();
@@ -168,16 +261,185 @@ window.__ModuleLoader__.load({
 
 		// The info string can be any text (`bash:安装（macOS）`), so it is matched
 		// loosely and the language is taken from its first token.
+		/* ============ Markdown: full native syntax ============
+		   One renderer for the preview mode. It deliberately escapes raw HTML
+		   except for a small allowlist, so a document cannot run code. */
+
 		const MD_FENCE = /^\s*(```|~~~)(.*)$/;
+		const MD_ATX = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
+		const MD_SETEXT = /^\s{0,3}(=+|-+)\s*$/;
+		const MD_HR = /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+		const MD_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+		const MD_QUOTE = /^\s{0,3}>\s?/;
+		const MD_TABLE_DELIM = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/;
+		const MD_REF_DEF = /^\s{0,3}\[([^\]]+)\]:\s*(\S+)(?:\s+["'(](.*?)["')])?\s*$/;
+		const MD_TASK = /^\[([ xX])\]\s+([\s\S]*)$/;
+
 		function mdFenceLang(info) {
 			const first = String(info || "").trim().split(/[:\s]/)[0] || "";
 			return first || "text";
 		}
-		const MD_HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
-		const MD_HR = /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
-		const MD_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
-		const MD_QUOTE = /^\s*>\s?/;
-		const MD_TABLE_DELIM = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/;
+
+		/** Tags a document may use; everything else is escaped. */
+		const MD_SAFE_TAGS = {
+			kbd: 1, br: 1, sub: 1, sup: 1, mark: 1, small: 1, abbr: 1, span: 1,
+			b: 1, i: 1, em: 1, strong: 1, code: 1, del: 1, ins: 1, u: 1, s: 1,
+			details: 1, summary: 1, p: 1, div: 1, a: 1, img: 1,
+		};
+		const MD_SAFE_ATTR = {
+			class: 1, title: 1, lang: 1, id: 1, align: 1, colspan: 1, rowspan: 1,
+			href: 1, src: 1, alt: 1, width: 1, height: 1, open: 1, hidden: 1,
+		};
+		const MD_SAFE_URL = /^(?:https?:|mailto:|#|\/|\.{0,2}\/)/i;
+
+		function mdEscapeHtml(text) {
+			return String(text == null ? "" : text)
+				.replace(/&/g, "&amp;")
+				.replace(/</g, "&lt;")
+				.replace(/>/g, "&gt;")
+				.replace(/"/g, "&quot;");
+		}
+
+		/**
+		 * Rebuild one raw HTML tag, keeping only allowlisted tags/attributes and
+		 * dropping anything that could run code (scripts, handlers, javascript:).
+		 */
+		function mdSafeTag(raw) {
+			const match = /^<\s*(\/?)\s*([A-Za-z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>$/.exec(raw);
+			if (!match) return mdEscapeHtml(raw);
+			const closing = match[1] === "/";
+			const name = match[2].toLowerCase();
+			if (!MD_SAFE_TAGS[name]) return mdEscapeHtml(raw);
+			if (closing) return "</" + name + ">";
+			if (name === "br") return "<br>";
+
+			const attrs = [];
+			const attrRe = /([A-Za-z_:][\w:.-]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?/g;
+			let attr;
+			while ((attr = attrRe.exec(match[3] || ""))) {
+				const key = attr[1].toLowerCase();
+				if (!MD_SAFE_ATTR[key]) continue;
+				let value = attr[2] == null ? "" : attr[2].replace(/^["']|["']$/g, "");
+				if (/^on/i.test(key)) continue;
+				if ((key === "href" || key === "src") && !MD_SAFE_URL.test(value.trim())) continue;
+				attrs.push(key + '="' + mdEscapeHtml(value) + '"');
+			}
+			return "<" + name + (attrs.length ? " " + attrs.join(" ") : "") + ">";
+		}
+
+		/** Escape text but let allowlisted inline HTML through, sanitized. */
+		function mdSafeText(text) {
+			const raw = String(text == null ? "" : text);
+			let out = "";
+			let i = 0;
+			while (i < raw.length) {
+				const ch = raw[i];
+				if (ch !== "<") {
+					out += mdEscapeHtml(ch);
+					i += 1;
+					continue;
+				}
+				const close = raw.indexOf(">", i);
+				if (close < 0) {
+					out += mdEscapeHtml(raw.slice(i));
+					break;
+				}
+				out += mdSafeTag(raw.slice(i, close + 1));
+				i = close + 1;
+			}
+			return out;
+		}
+
+		/** Collect `[label]: url "title"` definitions and drop those lines. */
+		function mdCollectRefs(lines) {
+			const refs = {};
+			const kept = [];
+			for (let i = 0; i < lines.length; i += 1) {
+				const def = MD_REF_DEF.exec(lines[i]);
+				if (def) {
+					const key = def[1].trim().toLowerCase();
+					if (!(key in refs)) refs[key] = { href: def[2].trim(), title: def[3] || "" };
+					continue;
+				}
+				kept.push(lines[i]);
+			}
+			return { refs, lines: kept };
+		}
+
+		/** Inline rendering: code, escapes, emphasis, links, images, breaks. */
+		function mdInline(text, refs) {
+			const table = refs || {};
+			const raw = String(text == null ? "" : text);
+			const slots = [];
+			const hold = (html) => {
+				slots.push(html);
+				return "\u0000" + (slots.length - 1) + "\u0000";
+			};
+
+			let work = raw;
+			// Code spans first: nothing inside them is markdown.
+			work = work.replace(/(`+)([^\n]*?)\1/g, (all, ticks, body) =>
+				hold("<code>" + mdEscapeHtml(body.replace(/^ | $/g, "")) + "</code>")
+			);
+			// Backslash escapes.
+			work = work.replace(/\\([\\`*_{}\[\]()#+\-.!>~|])/g, (all, ch) => hold(mdEscapeHtml(ch)));
+			// Autolinks first: `<https://…>` is a link, not an HTML tag.
+			work = work.replace(/<((?:https?:\/\/|mailto:)[^ >]+)>/g, (all, url) =>
+				hold('<a href="' + mdEscapeHtml(url) + '">' + mdEscapeHtml(url) + "</a>")
+			);
+			// Allowlisted inline HTML, everything else escaped.
+			work = work.replace(/<[^>]+>/g, (all) => hold(mdSafeTag(all)));
+			// Images, then inline links, then reference links.
+			work = work.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+["'](.*?)["'])?\s*\)/g, (all, alt, src, title) =>
+				MD_SAFE_URL.test(src)
+					? hold(
+							'<img src="' + mdEscapeHtml(src) + '" alt="' + mdEscapeHtml(alt) + '"' +
+								(title ? ' title="' + mdEscapeHtml(title) + '"' : "") + ">"
+					  )
+					: mdEscapeHtml(all)
+			);
+			work = work.replace(/\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+["'](.*?)["'])?\s*\)/g, (all, label, href, title) =>
+				MD_SAFE_URL.test(href)
+					? hold(
+							'<a href="' + mdEscapeHtml(href) + '"' +
+								(title ? ' title="' + mdEscapeHtml(title) + '"' : "") + ">" +
+								mdEscapeHtml(label) + "</a>"
+					  )
+					: mdEscapeHtml(all)
+			);
+			work = work.replace(/\[([^\]]+)\]\[([^\]]*)\]/g, (all, label, key) => {
+				const ref = table[(key || label).trim().toLowerCase()];
+				return ref ? hold('<a href="' + mdEscapeHtml(ref.href) + '">' + mdEscapeHtml(label) + "</a>") : mdEscapeHtml(all);
+			});
+			work = work.replace(/\[([^\]]+)\]/g, (all, label) => {
+				const ref = table[label.trim().toLowerCase()];
+				return ref ? hold('<a href="' + mdEscapeHtml(ref.href) + '">' + mdEscapeHtml(label) + "</a>") : mdEscapeHtml(all);
+			});
+			// Hard line break: two trailing spaces or a trailing backslash.
+			work = work.replace(/(?: {2,}|\\)\n/g, () => hold("<br>"));
+
+			// Everything left is text.
+			work = mdSafeText(work);
+			// GFM emphasis set.
+			work = work
+				.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>")
+				.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+				.replace(/__([^_]+)__/g, "<strong>$1</strong>")
+				.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+				.replace(/(^|[^_\w])_([^_\n]+)_/g, "$1<em>$2</em>")
+				.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+
+			let out = work;
+			for (let guard = 0; guard < 10000; guard += 1) {
+				const at = out.indexOf("\u0000");
+				if (at < 0) break;
+				const close = out.indexOf("\u0000", at + 1);
+				if (close < 0) break;
+				const index = Number(out.slice(at + 1, close));
+				out = out.slice(0, at) + (slots[index] || "") + out.slice(close + 1);
+			}
+			return out;
+		}
 
 		function mdSplitRow(line) {
 			let row = line.trim();
@@ -189,7 +451,7 @@ window.__ModuleLoader__.load({
 		function mdIsBlockStart(line, next) {
 			return (
 				MD_FENCE.test(line) ||
-				MD_HEADING.test(line) ||
+				MD_ATX.test(line) ||
 				MD_HR.test(line) ||
 				MD_QUOTE.test(line) ||
 				MD_ITEM.test(line) ||
@@ -197,58 +459,99 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		function mdInline(text) {
-			return PiMD.inline(String(text == null ? "" : text));
-		}
-
-		function mdList(lines, start, baseIndent) {
+		/** Render a list, recursing into nested items. */
+		function mdList(lines, start, refs) {
+			const first = MD_ITEM.exec(lines[start]);
+			const base = first ? first[1].length : 0;
 			const ordered = /^\s*\d+[.)]\s+/.test(lines[start]);
+			const startAt = ordered ? Number(/^\s*(\d+)/.exec(lines[start])[1]) : 1;
 			const items = [];
 			let i = start;
 
 			while (i < lines.length) {
-				const m = MD_ITEM.exec(lines[i]);
-				if (!m || m[1].length !== baseIndent) break;
-				const body = [m[3]];
-				i++;
+				const match = MD_ITEM.exec(lines[i]);
+				if (!match || match[1].length !== base) break;
+				if (ordered !== /^\d+[.)]$/.test(match[2]) ) {
+					if (!(ordered && /^\d+[.)]$/.test(match[2]))) break;
+				}
+
+				let body = match[3];
+				let task = null;
+				const taskMatch = MD_TASK.exec(body);
+				if (taskMatch) {
+					task = taskMatch[1].toLowerCase() === "x";
+					body = taskMatch[2];
+				}
+				const chunk = [body];
+				i += 1;
+
+				// Continuation lines: more indented, or lazy text that is not a new block.
 				while (i < lines.length) {
 					const line = lines[i];
 					if (!line.trim()) {
-						// A blank line continues the item only when the next line is
-						// indented into it.
-						if (i + 1 < lines.length && /^\s{2,}\S/.test(lines[i + 1])) {
-							body.push("");
-							i++;
-							continue;
+						// A blank line keeps the item open only if more indented text follows.
+						if (lines[i + 1] && (/^\s+/.test(lines[i + 1]) || MD_ITEM.test(lines[i + 1]))) {
+							if (/^\s+/.test(lines[i + 1])) {
+								chunk.push("");
+								i += 1;
+								continue;
+							}
 						}
 						break;
 					}
-					if (MD_ITEM.test(line)) break;
-					if (/^\s{2,}/.test(line)) {
-						body.push(line.trim());
-						i++;
+					const indent = /^\s*/.exec(line)[0].length;
+					if (indent > base) {
+						chunk.push(line.replace(new RegExp("^\\s{0," + (base + 2) + "}"), ""));
+						i += 1;
 						continue;
 					}
-					body.push(line.trim());
-					i++;
+					if (mdIsBlockStart(line, lines[i + 1])) break;
+					chunk.push(line.trim());
+					i += 1;
 				}
-				let nested = "";
-				if (i < lines.length) {
-					const nm = MD_ITEM.exec(lines[i]);
-					if (nm && nm[1].length > baseIndent) {
-						const sub = mdList(lines, i, nm[1].length);
-						nested = sub.html;
-						i = sub.next;
-					}
+
+				items.push({ lines: chunk, task });
+				// Skip the blank line that separates items.
+				if (i < lines.length && !lines[i].trim()) {
+					const nextItem = MD_ITEM.exec(lines[i + 1] || "");
+					if (nextItem && nextItem[1].length === base) i += 1;
+					else break;
 				}
-				items.push("<li>" + mdInline(body.join(" ").replace(/\s+/g, " ").trim()) + nested + "</li>");
 			}
 
+			const inner = items
+				.map((item) => {
+					const nested = [];
+					const text = [];
+					for (const line of item.lines) {
+						if (MD_ITEM.test(line) || MD_QUOTE.test(line)) nested.push(line);
+						else text.push(line);
+					}
+					let html = text.length ? renderPlainMarkdown(text.join("\n"), refs) : "";
+					if (nested.length) html += renderPlainMarkdown(nested.join("\n"), refs);
+					if (item.task !== null) {
+						const box =
+							'<input type="checkbox" disabled' + (item.task ? " checked" : "") + ">";
+						html = html.replace(/^<p>/, "<p>" + box + " ");
+						if (html.indexOf("<p>") !== 0) html = box + " " + html;
+					}
+					// A leading single paragraph is unwrapped, the way Markdown lists
+					// render; a nested list may follow it.
+					const firstClose = html.indexOf("</p>");
+					if (html.indexOf("<p>") === 0 && firstClose > 0 && html.indexOf("<p>", 3) < 0) {
+						html = html.slice(3, firstClose) + html.slice(firstClose + 4);
+					}
+					return "<li>" + html + "</li>";
+				})
+				.join("");
+
 			const tag = ordered ? "ol" : "ul";
-			return { html: "<" + tag + ">" + items.join("") + "</" + tag + ">", next: i };
+			const attrs = ordered && startAt !== 1 ? ' start="' + startAt + '"' : "";
+			return { html: "<" + tag + attrs + ">" + inner + "</" + tag + ">", end: i };
 		}
 
-		function renderPlainMarkdown(markdown) {
+		function renderPlainMarkdown(markdown, refs) {
+			const collected = refs || {};
 			const lines = String(markdown || "").replace(/\r\n?/g, "\n").split("\n");
 			const out = [];
 			let i = 0;
@@ -256,57 +559,74 @@ window.__ModuleLoader__.load({
 			while (i < lines.length) {
 				const line = lines[i];
 
+				if (!line.trim()) {
+					i += 1;
+					continue;
+				}
+
 				/* fenced code */
 				const fence = MD_FENCE.exec(line);
 				if (fence) {
 					const mark = fence[1];
 					const lang = mdFenceLang(fence[2]);
-					const closer = new RegExp("^\\s*" + mark);
 					const buf = [];
-					i++;
-					while (i < lines.length && !closer.test(lines[i])) {
+					i += 1;
+					while (i < lines.length && !new RegExp("^\\s*" + mark).test(lines[i])) {
 						buf.push(lines[i]);
-						i++;
+						i += 1;
 					}
-					if (i < lines.length) i++;
+					i += 1;
 					out.push(
-						'<pre class="kb-code"><code data-lang="' +
-							PiMD.esc(lang) +
-							'">' +
-							PiMD.esc(buf.join("\n")) +
-							"</code></pre>"
+						'<pre class="kb-code"><code data-lang="' + mdEscapeHtml(lang) + '">' +
+							mdEscapeHtml(buf.join("\n")) + "</code></pre>"
 					);
 					continue;
 				}
 
-				/* heading, at its original level */
-				const heading = MD_HEADING.exec(line);
-				if (heading) {
-					const lv = heading[1].length;
-					out.push("<h" + lv + ">" + mdInline(heading[2]) + "</h" + lv + ">");
-					i++;
+				/* indented code block */
+				if (/^(?: {4}|\t)/.test(line)) {
+					const buf = [];
+					while (i < lines.length && (/^(?: {4}|\t)/.test(lines[i]) || !lines[i].trim())) {
+						buf.push(lines[i].replace(/^(?: {4}|\t)/, ""));
+						i += 1;
+					}
+					while (buf.length && !buf[buf.length - 1].trim()) buf.pop();
+					out.push('<pre class="kb-code"><code data-lang="text">' + mdEscapeHtml(buf.join("\n")) + "</code></pre>");
 					continue;
 				}
 
+				/* ATX heading */
+				const heading = MD_ATX.exec(line);
+				if (heading) {
+					const level = heading[1].length;
+					out.push("<h" + level + ">" + mdInline(heading[2], collected) + "</h" + level + ">");
+					i += 1;
+					continue;
+				}
+
+				/* setext heading: text followed by === or --- */
+				if (i + 1 < lines.length && MD_SETEXT.test(lines[i + 1]) && line.trim() && !mdIsBlockStart(line, lines[i + 1])) {
+					const level = lines[i + 1].trim().startsWith("=") ? 1 : 2;
+					out.push("<h" + level + ">" + mdInline(line.trim(), collected) + "</h" + level + ">");
+					i += 2;
+					continue;
+				}
+
+				/* thematic break */
 				if (MD_HR.test(line)) {
 					out.push("<hr>");
-					i++;
+					i += 1;
 					continue;
 				}
 
-				if (!line.trim()) {
-					i++;
-					continue;
-				}
-
-				/* blockquote */
+				/* blockquote (nesting comes from recursion) */
 				if (MD_QUOTE.test(line)) {
 					const buf = [];
-					while (i < lines.length && MD_QUOTE.test(lines[i])) {
+					while (i < lines.length && (MD_QUOTE.test(lines[i]) || (lines[i].trim() && !mdIsBlockStart(lines[i], lines[i + 1])))) {
 						buf.push(lines[i].replace(MD_QUOTE, ""));
-						i++;
+						i += 1;
 					}
-					out.push("<blockquote>" + renderPlainMarkdown(buf.join("\n")) + "</blockquote>");
+					out.push("<blockquote>" + renderPlainMarkdown(buf.join("\n"), collected) + "</blockquote>");
 					continue;
 				}
 
@@ -318,7 +638,7 @@ window.__ModuleLoader__.load({
 					const body = [];
 					while (i < lines.length && lines[i].trim() && /\|/.test(lines[i])) {
 						body.push(mdSplitRow(lines[i]));
-						i++;
+						i += 1;
 					}
 					const cell = (tag, text, idx) => {
 						const a = (align[idx] || "").replace(/\s/g, "");
@@ -326,7 +646,7 @@ window.__ModuleLoader__.load({
 						if (a.startsWith(":") && a.endsWith(":")) style = ' style="text-align:center"';
 						else if (a.endsWith(":")) style = ' style="text-align:right"';
 						else if (a.startsWith(":")) style = ' style="text-align:left"';
-						return "<" + tag + style + ">" + mdInline(text) + "</" + tag + ">";
+						return "<" + tag + style + ">" + mdInline(text, collected) + "</" + tag + ">";
 					};
 					let table = '<div class="table-wrap"><table><thead><tr>';
 					head.forEach((c, idx) => {
@@ -346,22 +666,26 @@ window.__ModuleLoader__.load({
 				}
 
 				/* list */
-				const item = MD_ITEM.exec(line);
-				if (item) {
-					const sub = mdList(lines, i, item[1].length);
-					out.push(sub.html);
-					i = sub.next;
+				if (MD_ITEM.test(line)) {
+					const listed = mdList(lines, i, collected);
+					out.push(listed.html);
+					i = listed.end > i ? listed.end : i + 1;
 					continue;
 				}
 
 				/* paragraph */
 				const buf = [];
-				while (i < lines.length && lines[i].trim()) {
-					if (buf.length && mdIsBlockStart(lines[i], lines[i + 1])) break;
-					buf.push(lines[i].trim());
-					i++;
+				while (i < lines.length && lines[i].trim() && !mdIsBlockStart(lines[i], lines[i + 1])) {
+					if (MD_SETEXT.test(lines[i]) && buf.length) break;
+					buf.push(lines[i]);
+					i += 1;
 				}
-				if (buf.length) out.push("<p>" + mdInline(buf.join(" ").replace(/\s+/g, " ")) + "</p>");
+				if (buf.length) {
+					const text = buf.join("\n");
+					out.push("<p>" + mdInline(text, collected) + "</p>");
+				} else {
+					i += 1;
+				}
 			}
 
 			return out.join("\n");
@@ -436,7 +760,9 @@ window.__ModuleLoader__.load({
 				headers: Object.assign({ accept: "application/json" }, opts.headers || {}),
 				method: opts.method || "GET",
 			};
-			if (opts.body !== undefined || opts.write) {
+			// Every state-changing call carries the marker; deriving it from the
+			// method means a POST without a body cannot silently lose it.
+			if (opts.body !== undefined || opts.write || init.method !== "GET") {
 				init.headers["x-mdb-write"] = "1";
 			}
 			if (opts.body !== undefined) {
@@ -473,14 +799,15 @@ window.__ModuleLoader__.load({
 		let sharedSheet;
 
 		function buildSheet() {
-			if (sharedSheet !== undefined) return sharedSheet;
-			sharedSheet = null;
 			try {
 				if (typeof CSSStyleSheet === "function") {
-					const sheet = new CSSStyleSheet();
-					sheet.replaceSync(CSS);
-					sheet.__kb = true;
-					sharedSheet = sheet;
+					if (!sharedSheet) {
+						sharedSheet = new CSSStyleSheet();
+						sharedSheet.__kb = true;
+					}
+					// A hot module swap leaves the old sheet behind; re-sync it.
+					sharedSheet.replaceSync(CSS);
+					return sharedSheet;
 				}
 			} catch (e) {
 				sharedSheet = null;
@@ -497,6 +824,11 @@ window.__ModuleLoader__.load({
 			return Boolean(host && host.querySelector && host.querySelector('style[data-kb="1"]'));
 		}
 
+		function findStyleTag(root) {
+			const host = styleHost(root);
+			return host && host.querySelector ? host.querySelector('style[data-kb="1"]') : null;
+		}
+
 		function stylesPresent(root) {
 			if (!root) return false;
 			if (hasStyleTag(root)) return true;
@@ -509,19 +841,28 @@ window.__ModuleLoader__.load({
 			return false;
 		}
 
-		/** Install the sheet into one document or shadow root. Never returns early. */
+		/**
+		 * Install the sheet into one document or shadow root.
+		 *
+		 * A hot module swap leaves the previous module's stylesheet behind. Its
+		 * rules keep applying even for declarations the new CSS no longer makes,
+		 * because a rule that is simply absent from the new sheet does not undo
+		 * the old one. So stale sheets are dropped, not merely shadowed.
+		 */
 		function installStyles(root) {
 			if (!root) return;
 			const host = styleHost(root);
+			const sheet = buildSheet();
 
-			// 1) Adopt a constructed sheet when the root supports it.
+			// 1) Adopt the current sheet, dropping any sheet left by an earlier build.
 			if (root !== host && "adoptedStyleSheets" in root) {
-				const sheet = buildSheet();
 				if (sheet) {
 					try {
-						const current = root.adoptedStyleSheets || [];
-						if (!Array.prototype.some.call(current, (sh) => sh === sheet)) {
-							root.adoptedStyleSheets = Array.prototype.slice.call(current).concat([sheet]);
+						const current = Array.prototype.slice.call(root.adoptedStyleSheets || []);
+						const kept = current.filter((sh) => sh === sheet || !(sh && sh.__kb));
+						if (kept.indexOf(sheet) < 0) kept.push(sheet);
+						if (kept.length !== current.length || current.indexOf(sheet) < 0) {
+							root.adoptedStyleSheets = kept;
 						}
 					} catch (e) {
 						/* the <style> element below still covers us */
@@ -529,12 +870,19 @@ window.__ModuleLoader__.load({
 				}
 			}
 
-			// 2) Always also write a real <style> element.
-			if (host && host.appendChild && !hasStyleTag(root)) {
-				const el = document.createElement("style");
-				el.setAttribute("data-kb", "1");
-				el.textContent = CSS;
-				host.appendChild(el);
+			// 2) Keep exactly one <style> element, holding the current CSS.
+			if (host && host.querySelectorAll && host.removeChild) {
+				const tags = host.querySelectorAll('style[data-kb="1"]');
+				const first = tags[0];
+				for (let i = 1; i < tags.length; i += 1) tags[i].remove();
+				if (first) {
+					if (first.textContent !== CSS) first.textContent = CSS;
+				} else {
+					const el = document.createElement("style");
+					el.setAttribute("data-kb", "1");
+					el.textContent = CSS;
+					host.appendChild(el);
+				}
 			}
 		}
 
@@ -598,100 +946,105 @@ window.__ModuleLoader__.load({
 			const pickDirectory = props && props.pickDirectory;
 			const t = props && props.t ? props.t : (key) => key;
 
-			const [config, setConfig] = useState(null);
-			const [mode, setMode] = useState("local");
-			const [local, setLocal] = useState({ name: "", path: "" });
-			const [pub, setPub] = useState({ url: "" });
-			const [priv, setPriv] = useState({ url: "" });
-			const [tokenInfo, setTokenInfo] = useState(null);
-			const [tokenDraft, setTokenDraft] = useState("");
-			const [busy, setBusy] = useState("");
+			const [cfg, setCfg] = useState({ mode: "local", local: { name: "", path: "" }, repo: { url: "" } });
+			const [keyInfo, setKeyInfo] = useState(null);
+			const [checking, setChecking] = useState(false);
+			const [checkResult, setCheckResult] = useState(null);
+			const [copied, setCopied] = useState(false);
+			const [busy, setBusy] = useState(false);
 			const [msg, setMsg] = useState(null);
 			const [loading, setLoading] = useState(true);
 
-			const load = useCallback(async () => {
-				try {
-					const next = await api("/config");
-					setConfig(next);
-					setMode(next.mode || "local");
-					setLocal(next.local || { name: "", path: "" });
-					setPub(next.public || { url: "" });
-					setPriv(next.private || { url: "" });
-					setTokenInfo(next.token || null);
-					
-				} catch (e) {
-					setMsg({ kind: "error", text: t("loadFailed") + (e && e.message ? e.message : e) });
-				} finally {
-					setLoading(false);
-				}
-			}, [t]);
+			/** Last path segment, used as the display name. */
+			const pathName = (p) => String(p || "").split("/").filter(Boolean).pop() || "";
 
 			useEffect(() => {
-				void load();
-			}, [load]);
-
-			const save = async () => {
-				setBusy("save");
-				setMsg(null);
-				try {
-					const out = await api("/config", {
-						method: "POST",
-						body: {
-							mode,
-							local,
-							public: pub,
-							private: priv,
-						},
-					});
-					setConfig(out);
-					setTokenInfo(out.token || null);
-					let text = t("saved");
-					if (out.sync && out.sync.ok) {
-						text +=
-							" " +
-							(out.sync.action === "updated" ? t("repoUpdated") : t("repoCloned")) +
-							" " +
-							out.sync.path;
-					} else if (out.sync && out.sync.error) {
-						setMsg({ kind: "error", text: t("savedButSyncFailed") + out.sync.error });
-						return;
+				let alive = true;
+				(async () => {
+					try {
+						const next = await api("/config");
+						if (!alive) return;
+						setCfg({
+							mode: next.mode || "local",
+							local: next.local || { name: "", path: "" },
+							repo: next.repo || { url: "" },
+						});
+						setKeyInfo(next.key || null);
+					} catch (e) {
+						if (alive) setMsg({ kind: "error", text: t("loadFailed") + (e && e.message ? e.message : e) });
+					} finally {
+						if (alive) setLoading(false);
 					}
-					setMsg({ kind: "ok", text });
+				})();
+				return () => {
+					alive = false;
+				};
+			}, [t]);
+
+			/** Write the source settings. */
+			const persist = useCallback(
+				async (next) => {
+					setBusy(true);
+					setMsg(null);
+					try {
+						const out = await api("/config", { method: "POST", body: next });
+						const incomplete = out && out.notice;
+						setCfg({
+							mode: out.mode || next.mode,
+							local: out.local || next.local,
+							repo: out.repo || next.repo,
+						});
+						setKeyInfo(out.key || keyInfo);
+						// The panel keeps its open document and scroll in module scope;
+						// a source change makes those meaningless, so it is told to reset.
+						view.sourceChanged = true;
+						// The change is already in effect and visible in the controls, so
+						// only an incomplete source needs saying out loud.
+						setMsg(incomplete ? { kind: "notice", text: incomplete } : null);
+					} catch (e) {
+						setMsg({ kind: "error", text: t("saveFailed") + (e && e.message ? e.message : e) });
+					} finally {
+						setBusy(false);
+					}
+				},
+				[keyInfo, t]
+			);
+
+			/** Copy the public half; the key itself is never printed on the page. */
+			const copyKey = async () => {
+				const text = (keyInfo && keyInfo.publicKey) || "";
+				if (!text) return;
+				try {
+					if (navigator.clipboard && navigator.clipboard.writeText) {
+						await navigator.clipboard.writeText(text);
+					} else {
+						const box = document.createElement("textarea");
+						box.value = text;
+						box.style.position = "fixed";
+						box.style.opacity = "0";
+						document.body.appendChild(box);
+						box.select();
+						document.execCommand("copy");
+						document.body.removeChild(box);
+					}
+					setCopied(true);
+					setTimeout(() => setCopied(false), 1800);
 				} catch (e) {
-					setMsg({ kind: "error", text: t("saveFailed") + (e && e.message ? e.message : e) });
-				} finally {
-					setBusy("");
+					setMsg({ kind: "error", text: t("copyFailed") });
 				}
 			};
 
-			const saveToken = async () => {
-				const value = tokenDraft.trim();
-				if (!value) return;
-				setBusy("token");
-				setMsg(null);
+			/** Ask the Host to probe gh/git and the repository's read/write reach. */
+			const runCheck = async () => {
+				setChecking(true);
+				setCheckResult(null);
 				try {
-					const out = await api("/token", { method: "POST", body: { token: value } });
-					setTokenInfo(out.token || null);
-					setTokenDraft("");
-					setMsg({ kind: "ok", text: t("tokenSaved") });
+					const out = await api("/check", { method: "POST" });
+					setCheckResult(out);
 				} catch (e) {
-					setMsg({ kind: "error", text: t("tokenFailed") + (e && e.message ? e.message : e) });
+					setMsg({ kind: "error", text: t("checkFailed") + (e && e.message ? e.message : e) });
 				} finally {
-					setBusy("");
-				}
-			};
-
-			const clearToken = async () => {
-				setBusy("token");
-				setMsg(null);
-				try {
-					const out = await api("/token", { method: "DELETE" });
-					setTokenInfo(out.token || null);
-					setMsg({ kind: "ok", text: t("tokenCleared") });
-				} catch (e) {
-					setMsg({ kind: "error", text: t("tokenFailed") + (e && e.message ? e.message : e) });
-				} finally {
-					setBusy("");
+					setChecking(false);
 				}
 			};
 
@@ -700,179 +1053,194 @@ window.__ModuleLoader__.load({
 				try {
 					const dir = await pickDirectory();
 					if (!dir) return;
-					setLocal({
-						name: String(dir).split("/").filter(Boolean).pop() || dir,
-						path: dir,
-					});
+					const next = { ...cfg, local: { name: pathName(dir), path: dir } };
+					setCfg(next);
+					await persist(next);
 				} catch (e) {
 					setMsg({ kind: "error", text: t("pickFailed") + (e && e.message ? e.message : e) });
 				}
 			};
 
-			const modeButton = (value, label) =>
+			/** One settings row: label block on the left, control on the right.
+			 *  A note that does not fit beside the control spans the whole row. */
+			const row = (title, description, control, note) =>
 				h(
-					"button",
-					{
-						key: value,
-						type: "button",
-						className: "kb-btn",
-						"data-on": mode === value ? "1" : undefined,
-						onClick: () => setMode(value),
-					},
-					label
+					"div",
+					{ className: "kb-row-wrap" },
+					h(
+						"div",
+						{ className: "kb-row" },
+						h(
+							"div",
+							{ className: "kb-row-text" },
+							h("div", { className: "kb-row-title" }, title),
+							description ? h("div", { className: "kb-row-desc" }, description) : null
+						),
+						h("div", { className: "kb-row-control" }, control)
+					),
+					note ? h("div", { className: "kb-row-note" }, note) : null
 				);
+
+			/**
+			 * One line per probe. The block is tinted as a whole: red when the
+			 * repository cannot be read, blue when it can be read but not
+			 * written, green when both work. A missing write permission is a
+			 * normal state for a read-only deploy key, not a failure.
+			 */
+			const checkSummary = (result, tr) => {
+				const readOk = Boolean(result.read && result.read.ok);
+				const writeOk = Boolean(result.write && result.write.ok);
+				const tone = !readOk ? "blocked" : writeOk ? "good" : "readonly";
+				const line = (label, value, text) =>
+					h(
+						"div",
+						{ className: "kb-check-line" },
+						h("span", { className: "kb-check-name" }, label),
+						h("span", { className: "kb-check-value" }, value),
+						text ? h("span", { className: "kb-check-text" }, text) : null
+					);
+				const flag = (ok) => (ok === true ? "✓" : ok === false ? "✗" : "·");
+				return h(
+					"div",
+					{ className: "kb-check", "data-tone": tone },
+					line(
+						tr("checkGit"),
+						flag(result.git && result.git.installed),
+						result.git && result.git.installed ? result.git.version : tr("notInstalled")
+					),
+					line(
+						tr("checkGh"),
+						flag(result.gh && result.gh.installed),
+						result.gh && result.gh.installed
+							? result.gh.version + (result.gh.authed ? " · " + (result.gh.user || tr("loggedIn")) : " · " + tr("notLoggedIn"))
+							: tr("notInstalled")
+					),
+					line(tr("checkRead"), flag(result.read && result.read.ok), (result.read && result.read.message) || ""),
+					line(tr("checkWrite"), flag(result.write && result.write.ok), (result.write && result.write.message) || "")
+				);
+			};
+
+			const mode = cfg.mode;
+			const isRepo = mode === "repo";
+			const target = repoFromUrl(cfg.repo.url);
+			const key = keyInfo || {};
 
 			return h(
 				"div",
 				{ className: "kb-section", ref: attachStyles },
+				h("h3", { className: "kb-section-title" }, t("settingsTitle")),
+				h("p", { className: "kb-section-intro" }, t("settingsIntro")),
+
 				h(
 					"div",
-					{ style: { display: "flex", alignItems: "baseline", gap: "10px" } },
-					h("h3", { style: { flex: 1 } }, t("settingsTitle")),
-					loading ? h("span", { className: "kb-hint" }, t("loading")) : null
-				),
-				h("div", { className: "kb-hint" }, t("modeHint")),
+					{ className: "kb-rows" },
+					row(
+						t("modeHeading"),
+						null,
+						h(
+							"select",
+							{
+								className: "kb-input kb-select",
+								value: mode,
+								disabled: Boolean(busy),
+								onChange: (e) => {
+									const next = { ...cfg, mode: e.target.value };
+									setCfg(next);
+									void persist(next);
+								},
+							},
+							[
+								["local", t("modeLocal")],
+								["repo", t("modeRepo")],
+							].map((pair) => h("option", { key: pair[0], value: pair[0] }, pair[1]))
+						)
+					),
 
-				h("h4", null, t("modeHeading")),
-				h("div", { className: "kb-actions" }, [
-					modeButton("local", t("modeLocal")),
-					modeButton("public", t("modePublic")),
-					modeButton("private", t("modePrivate")),
-				]),
-
-				mode === "local"
-					? h(
-							"div",
-							null,
-							h("h4", null, t("localHeading")),
-							h(
-								"div",
-								{ className: "kb-actions" },
+					mode === "local"
+						? row(
+								t("localHeading"),
+								t("localDesc"),
 								h(
-									"button",
-									{ type: "button", className: "kb-btn", onClick: () => void pickLocal() },
-									t("pickDirectory")
+									"div",
+									{ className: "kb-row-control" },
+									h("input", {
+										className: "kb-input kb-path",
+										placeholder: t("pathPlaceholder"),
+										value: cfg.local.path,
+										onChange: (e) =>
+											setCfg({ ...cfg, local: { name: pathName(e.target.value), path: e.target.value } }),
+										onBlur: () => void persist(cfg),
+									}),
+									h(
+										"button",
+										{ type: "button", className: "kb-btn", onClick: () => void pickLocal() },
+										t("pickDirectory")
+									)
 								)
-							),
-							h("div", { style: { marginTop: "8px" } },
-								h("input", {
-									className: "kb-input",
-									placeholder: t("pathPlaceholder"),
-									value: local.path,
-									onChange: (e) =>
-										setLocal({ name: local.name, path: e.target.value }),
-								})
-							),
-							h("div", { style: { marginTop: "8px" } },
-								h("input", {
-									className: "kb-input",
-									placeholder: t("namePlaceholder"),
-									value: local.name,
-									onChange: (e) => setLocal({ name: e.target.value, path: local.path }),
-								})
-							)
-					  )
-					: null,
+						  )
+						: null,
 
-				mode === "public"
-					? h(
-							"div",
-							null,
-							h("h4", null, t("publicHeading")),
-							h("input", {
-								className: "kb-input",
-								placeholder: "https://github.com/owner/repo",
-								value: pub.url,
-								onChange: (e) => setPub({ url: e.target.value }),
-							}),
-							h("div", { className: "kb-hint", style: { marginTop: "6px" } }, t("publicHint"))
-					  )
-					: null,
-
-				mode === "private"
-					? h(
-							"div",
-							null,
-							h("h4", null, t("privateHeading")),
-							h("input", {
-								className: "kb-input",
-								placeholder: "https://github.com/owner/repo",
-								value: priv.url,
-								onChange: (e) => setPriv({ url: e.target.value }),
-							}),
-							h(
-								"div",
-								{ className: "kb-token" },
-								h(
-									"div",
-									{ className: "kb-token-state" },
-									tokenInfo && tokenInfo.configured
-										? h("span", { "data-on": "1" }, t("tokenConfigured"))
-										: h("span", null, t("tokenMissing"))
-								),
+					isRepo
+						? row(
+								t("repoHeading"),
+								t("repoDesc"),
 								h("input", {
-									className: "kb-input",
-									type: "password",
-									autoComplete: "off",
-									placeholder: tokenInfo && tokenInfo.configured
-										? t("tokenReplacePlaceholder")
-										: "ghp_… / github_pat_…",
-									value: tokenDraft,
-									onChange: (e) => setTokenDraft(e.target.value),
-									onKeyDown: (e) => {
-										if (e.key === "Enter") void saveToken();
-									},
+									className: "kb-input kb-repo",
+									placeholder: "https://github.com/owner/repo",
+									value: cfg.repo.url,
+									onChange: (e) => setCfg({ ...cfg, repo: { url: e.target.value } }),
+									onBlur: () => void persist(cfg),
 								}),
+								cfg.repo.url.trim() && !target ? t("repoInvalid") : null
+						  )
+						: null,
+
+					// The key is generated on first use and shown only as a
+					// fingerprint: it is meant to be pasted into GitHub, not read.
+					isRepo
+						? row(
+								t("deployKeyHeading"),
+								null,
 								h(
 									"div",
-									{ className: "kb-actions" },
+									{ className: "kb-row-control" },
+									h(
+										"span",
+										{ className: "kb-keyprint", title: key.fingerprint || "" },
+										key.fingerprint || (key.generated === false ? t("keyMissing") : t("keyGenerating"))
+									),
 									h(
 										"button",
 										{
 											type: "button",
 											className: "kb-btn",
-											disabled: Boolean(busy) || !tokenDraft.trim(),
-											onClick: () => void saveToken(),
+											disabled: !key.publicKey,
+											onClick: () => void copyKey(),
 										},
-										busy === "token" ? t("saving") : t("tokenSave")
-									),
-									tokenInfo && tokenInfo.configured
-										? h(
-												"button",
-												{
-													type: "button",
-													className: "kb-btn",
-													disabled: Boolean(busy),
-													onClick: () => void clearToken(),
-												},
-												t("tokenClear")
-										  )
-										: null
+										copied ? t("copied") : t("copyKey")
+									)
 								),
-								h("div", { className: "kb-hint", style: { marginTop: "8px" } }, t("tokenHint"))
-							)
-					  )
-					: null,
+								t("deployKeyHint")
+						  )
+						: null,
 
-				h(
-					"div",
-					{ className: "kb-actions", style: { marginTop: "22px" } },
-					h(
-						"button",
-						{
-							type: "button",
-							className: "kb-btn",
-							"data-on": "1",
-							disabled: Boolean(busy),
-							onClick: () => void save(),
-						},
-						busy === "save" ? t("saving") : t("save")
-					),
-					h(
-						"button",
-						{ type: "button", className: "kb-btn", onClick: () => void load() },
-						t("reload")
-					)
+					isRepo
+						? row(
+								t("checkHeading"),
+								null,
+								h(
+									"button",
+									{
+										type: "button",
+										className: "kb-btn",
+										disabled: checking,
+										onClick: () => void runCheck(),
+									},
+									checking ? t("checking") : t("checkRun")
+								),
+								checkResult ? checkSummary(checkResult, t) : null
+						  )
+						: null
 				),
 
 				msg ? h("div", { className: "kb-msg", "data-kind": msg.kind }, msg.text) : null
@@ -896,7 +1264,7 @@ window.__ModuleLoader__.load({
 		}
 
 		function DirectoryPicker(props) {
-			const { startPath, onPickDir, onPickFile, onClose, t } = props;
+			const { startPath, focusPath, onPickFile, onClose, t } = props;
 
 			const [levels, setLevels] = useState([]);
 			const [busy, setBusy] = useState(false);
@@ -920,9 +1288,54 @@ window.__ModuleLoader__.load({
 				}
 			}, []);
 
+			/** Everything before the last slash. */
+			const dirOf = (p) => {
+				const parts = String(p || "").split("/").filter(Boolean);
+				parts.pop();
+				return "/" + parts.join("/");
+			};
+
+			/**
+			 * Open on the document that is already being read, not on the root:
+			 * the reader is going back to where they were, so the picker should
+			 * already be showing that folder with the file highlighted.
+			 *
+			 * Levels are rebuilt from the configured root down, so the ancestor
+			 * columns appear the way they would after clicking through.
+			 */
+			const openAt = useCallback(
+				async (root, focus) => {
+					if (!focus) {
+						await loadLevel(0, root || "");
+						return;
+					}
+					const dir = dirOf(focus);
+					const prefix = String(root || "").replace(/\/+$/, "");
+					const inside = prefix && (dir === prefix || dir.startsWith(prefix + "/"));
+					if (!inside) {
+						// Outside the configured root: show that folder itself.
+						await loadLevel(0, dir);
+						return;
+					}
+					const rest = dir.slice(prefix.length).split("/").filter(Boolean);
+					await loadLevel(0, prefix);
+					let walked = prefix;
+					for (let i = 0; i < rest.length; i += 1) {
+						walked += "/" + rest[i];
+						await loadLevel(i + 1, walked);
+						setLevels((prev) => {
+							const next = prev.slice();
+							if (next[i]) next[i] = { ...next[i], selected: walked };
+							return next;
+						});
+					}
+				},
+				[loadLevel]
+			);
+
 			useEffect(() => {
-				void loadLevel(0, startPath || "");
-			}, [loadLevel, startPath]);
+				void openAt(startPath || "", focusPath || "");
+			}, [openAt, startPath, focusPath]);
 
 			const enterDir = useCallback(
 				async (index, entry) => {
@@ -954,7 +1367,6 @@ window.__ModuleLoader__.load({
 			}, [onClose]);
 
 			const deepest = levels.length ? levels[levels.length - 1] : null;
-			const targetDir = deepest ? deepest.selected || deepest.path : startPath || "";
 
 			const column = (level, index) =>
 				h(
@@ -982,6 +1394,9 @@ window.__ModuleLoader__.load({
 												key: entry.path,
 												type: "button",
 												className: "kb-pick-row kb-pick-file",
+												// The document already open stays marked, so coming
+												// back to the picker shows where the reader is.
+												"data-on": focusPath === entry.path ? "1" : undefined,
 												onClick: () => onPickFile(entry.path, level.path),
 											},
 											h("span", { className: "kb-pick-icon" }, "📄"),
@@ -1045,32 +1460,6 @@ window.__ModuleLoader__.load({
 							? levels.map(column)
 							: h("div", { className: "kb-col" }, h("div", { className: "kb-pick-empty" }, t("loading")))
 					),
-					h(
-						"div",
-						{ className: "kb-modal-foot" },
-						h(
-							"div",
-							{ className: "kb-pick-meta" },
-							h(
-								"span",
-								{ className: "kb-pick-current" },
-								targetDir ? splitPath(targetDir).pop() || "/" : "/"
-							),
-							h("span", { className: "kb-hint" }, t("browseHint"))
-						),
-						h("span", { className: "kb-grow" }),
-						h(
-							"button",
-							{
-								type: "button",
-								className: "kb-btn kb-btn-primary",
-								disabled: !targetDir || busy,
-								title: t("setDefaultHint"),
-								onClick: () => onPickDir(targetDir),
-							},
-							t("setDefaultDir")
-						)
-					)
 				)
 			);
 		}
@@ -1078,6 +1467,142 @@ window.__ModuleLoader__.load({
 		/* ---------------------------------------------------------------
 		   Central page — document viewer
 		   --------------------------------------------------------------- */
+
+		/** owner/repo from a GitHub URL, or null. */
+		function repoFromUrl(value) {
+			const text = String(value || "").trim();
+			if (!text) return null;
+			const https = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/[^?#]*)?(?:[?#].*)?$/.exec(text);
+			const ssh = /^git@github\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/.exec(text);
+			const hit = https || ssh;
+			if (!hit) return null;
+			return { owner: hit[1], repo: hit[2].replace(/\.git$/, "") };
+		}
+
+		/** Every document path the current source exposes. */
+		function treePaths(data) {
+			const out = [];
+			for (const root of (data && data.roots) || []) {
+				for (const file of root.files || []) out.push(file.path);
+			}
+			return out;
+		}
+
+		/** A document's display name: its file name without the extension. */
+		function docTitle(entry) {
+			if (!entry) return "";
+			const name = entry.name || String(entry.rel || entry.path || "").split("/").pop() || "";
+			return name.replace(/\.md$/i, "");
+		}
+
+		/* ---- In-document anchors ----
+		   The tutorial pages carry a 目录 card whose links point at `#ch0`… and
+		   `#case-a`…, but the renderer emits no heading ids, so nothing handled
+		   them. Resolve the link against the section list instead of the DOM: in
+		   HTML mode a chapter link switches sections, and in Markdown mode the
+		   whole document is on screen so it just scrolls. */
+
+		const ANCHOR_CH = /^ch-?(\d+)$/i;
+		const ANCHOR_CASE = /^case-?([a-z])$/i;
+
+		/** Lowercase, punctuation collapsed — good enough to compare an id to a title. */
+		function anchorSlug(text) {
+			return String(text || "")
+				.toLowerCase()
+				.replace(/[^\p{L}\p{N}]+/gu, "-")
+				.replace(/^-+|-+$/g, "");
+		}
+
+		/** Which section an anchor points at; -1 when nothing matches. */
+		function sectionForAnchor(id, sections) {
+			const ch = ANCHOR_CH.exec(id);
+			if (ch) {
+				const n = ch[1];
+				const re = new RegExp("^ch\\." + n + "(?![0-9])", "i");
+				return sections.findIndex((section) => re.test(String(section.title || "").trim()));
+			}
+			const cs = ANCHOR_CASE.exec(id);
+			if (cs) {
+				const letter = cs[1].toUpperCase();
+				const re = new RegExp("^案例\\s*" + letter, "i");
+				return sections.findIndex((section) => re.test(String(section.title || "").trim()));
+			}
+			const want = anchorSlug(id);
+			if (!want) return -1;
+			return sections.findIndex((section) => {
+				const slug = anchorSlug(section.title);
+				return slug === want || slug.indexOf(want + "-") === 0;
+			});
+		}
+
+		/** Instant scroll of the reading column to one element. */
+		function scrollViewTo(root, el) {
+			if (!root || !el) return;
+			const top =
+				el.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+			root.scrollTop = Math.max(0, top - 20);
+		}
+
+		/** Bind the delegated anchor handler once per reading column. */
+		function wireDocAnchors(root, getCtx) {
+			if (!root || root.__kbAnchors) return;
+			root.__kbAnchors = true;
+			root.addEventListener("click", (event) => {
+				const target = event.target;
+				const link = target && target.closest ? target.closest('a[href^="#"]') : null;
+				if (!link) return;
+				// An in-document jump is ours to handle; the host must not treat
+				// the href as a route change.
+				event.preventDefault();
+				const context = getCtx() || {};
+				// The element the listener is bound to, not one remembered during
+				// render: a re-render replaces the column, and scrolling the old
+				// node would do nothing.
+				const viewRoot = root;
+				let id = String(link.getAttribute("href") || "").slice(1);
+				try {
+					id = decodeURIComponent(id);
+				} catch (e) {
+					/* keep the raw value */
+				}
+				if (!id) return;
+
+				// 1) Something on the page already owns this id.
+				let local = null;
+				try {
+					local = viewRoot.querySelector('[id="' + id.replace(/"/g, '\\"') + '"]');
+				} catch (e) {
+					local = null;
+				}
+				if (local) {
+					scrollViewTo(viewRoot, local);
+					return;
+				}
+
+				// 2) It names a chapter of this document.
+				const sections = context.sections || [];
+				const at = sectionForAnchor(id, sections);
+				if (at < 0) return;
+
+				if (context.mode === "html") {
+					// Only one `#` section is on screen at a time, so jumping to
+					// another chapter means switching to it.
+					if (context.gotoSection) context.gotoSection(at, -1);
+					return;
+				}
+
+				// 3) Markdown renders the whole file: scroll to that heading.
+				const title = String((sections[at] && sections[at].title) || "").trim();
+				if (!title) return;
+				const heads = viewRoot.querySelectorAll("h1, h2, h3, h4, h5, h6");
+				for (let i = 0; i < heads.length; i += 1) {
+					if (String(heads[i].textContent || "").trim().indexOf(title) === 0) {
+						scrollViewTo(viewRoot, heads[i]);
+						return;
+					}
+				}
+			});
+		}
 
 		function KnowledgePage(props) {
 			const t = props && props.t ? props.t : (key) => key;
@@ -1096,6 +1621,14 @@ window.__ModuleLoader__.load({
 			const viewRef = useRef(null);
 			const restored = useRef(false);
 			const booted = useRef(false);
+			// The anchor handler outlives any single render, so it reads the live
+			// section list through this box instead of a captured closure value.
+			const anchorCtx = useRef({});
+
+			const setViewNode = useCallback((el) => {
+				viewRef.current = el;
+				if (el) wireDocAnchors(el, () => anchorCtx.current);
+			}, []);
 
 			const loadConfig = useCallback(async () => {
 				try {
@@ -1105,17 +1638,32 @@ window.__ModuleLoader__.load({
 				}
 			}, []);
 
+			/** Drop the open document and go back to a clean, empty view. */
+			const resetDocument = useCallback(() => {
+				view.file = "";
+				view.scrollTop = 0;
+				setDoc(null);
+				setDocError(null);
+				setSectionIndex(0);
+				setActiveBlock(-1);
+				if (viewRef.current) viewRef.current.scrollTop = 0;
+			}, []);
+
 			const refresh = useCallback(async (force) => {
 				try {
 					const data = await api("/tree" + (force ? "?refresh=1" : ""));
 					setTree(data);
 					setError(data.error || null);
+					// Switching the source (GitHub repo <-> local folder) leaves
+					// view.file pointing at a path that no longer exists. Drop it
+					// instead of open()ing it and reporting a missing file.
+					if (view.file && treePaths(data).indexOf(view.file) < 0) resetDocument();
 					return data;
 				} catch (e) {
 					setError(e && e.message ? e.message : String(e));
 					return null;
 				}
-			}, []);
+			}, [resetDocument]);
 
 			const loadFile = useCallback(async (path, restoreScroll) => {
 				view.file = path;
@@ -1149,9 +1697,15 @@ window.__ModuleLoader__.load({
 				if (!doc) return "";
 				try {
 					const plain = stripCustomTags(doc.content);
+					// Reference definitions may live anywhere in the file, so they are
+					// collected before rendering and passed down.
+					const collected = mdCollectRefs(String(plain).split("\n"));
 					// Not PiMD: that one demotes headings and rewrites the opening
 					// quote, which is wrong for a faithful Markdown preview.
-					return renderPlainMarkdown(plain);
+					return (
+						frontmatterHtml(parseFrontmatter(doc.content), true) +
+						renderPlainMarkdown(collected.lines.join("\n"), collected.refs)
+					);
 				} catch (e) {
 					return "<p class='kb-err'>渲染失败：" + PiMD.esc(e && e.message ? e.message : e) + "</p>";
 				}
@@ -1161,6 +1715,8 @@ window.__ModuleLoader__.load({
 			const sections = useMemo(() => {
 				if (!doc) return [];
 				try {
+					const meta = parseFrontmatter(doc.content);
+					const header = frontmatterHtml(meta, false);
 					return splitSections(doc.content).map((section, index) => {
 						const blocks = splitBlocks(section.lines);
 						// A hero section lost its `#` heading to the section split;
@@ -1174,17 +1730,23 @@ window.__ModuleLoader__.load({
 							const at = markerAt >= 0 ? markerAt + 1 : 0;
 							lines.splice(at, 0, "# " + section.title);
 						}
+						const mapped = blocks.map((block, blockIndex) => ({
+								title: block.title,
+							html: PiMD.render(block.lines.join("\n"), {
+								prefix: docPrefix + "-s" + index + "b" + blockIndex,
+								pid: docPrefix + "-s" + index + "b" + blockIndex,
+							}),
+						}));
+
 						return {
-							title: section.title,
+							title: section.title || (index === 0 && meta && meta.title ? meta.title : ""),
 							index: index,
 							isHero: isHero,
-							blocks: blocks.map((block, blockIndex) => ({
-								title: block.title,
-								html: PiMD.render(block.lines.join("\n"), {
-									prefix: docPrefix + "-s" + index + "b" + blockIndex,
-									pid: docPrefix + "-s" + index + "b" + blockIndex,
-								}),
-							})),
+							// Kept apart from the blocks: a block's heading is rendered
+							// by the wrapping <details>, so injecting the header into a
+							// block body would put it *below* that heading.
+							header: index === 0 ? header : "",
+							blocks: mapped,
 						};
 					});
 				} catch (e) {
@@ -1203,13 +1765,70 @@ window.__ModuleLoader__.load({
 				}
 			}, [doc, docPrefix]);
 
+			/** Every document, in the order the tree lists them. */
+			const allFiles = useMemo(() => {
+				const out = [];
+				for (const root of (tree && tree.roots) || []) {
+					for (const entry of root.files || []) out.push(entry);
+				}
+				return out;
+			}, [tree]);
+
+			const nextDoc = useMemo(() => {
+				if (!doc || !doc.path) return null;
+				const at = allFiles.findIndex((entry) => entry.path === doc.path);
+				return at >= 0 ? allFiles[at + 1] || null : null;
+			}, [allFiles, doc]);
+
 			const [sectionIndex, setSectionIndex] = useState(0);
 			const [activeBlock, setActiveBlock] = useState(-1);
 			const activeSection = sections[sectionIndex] || sections[0] || null;
 
+			// The scroll spy writes the same state the nav writes, so both have to
+			// agree on the current block without waiting for a render.
+			const blockRef = useRef(-1);
+			const spyRaf = useRef(0);
+
+			const markBlock = useCallback((blockIndex) => {
+				if (blockRef.current === blockIndex) return;
+				blockRef.current = blockIndex;
+				setActiveBlock(blockIndex);
+			}, []);
+
+			/**
+			 * Highlight the subsection the reader is inside. The blocks are the
+			 * ## cards of the section on screen, and "inside" means the last card
+			 * whose top has passed the reading line — the same judgement a点击
+			 * makes, so the nav reacts identically either way.
+			 */
+			const syncOutline = useCallback(
+				(root) => {
+					if (!root || !root.querySelectorAll) return;
+					const nodes = root.querySelectorAll("[data-block]");
+					if (!nodes.length) {
+						markBlock(-1);
+						return;
+					}
+					const line = root.scrollTop + 140;
+					let found = -1;
+					for (let i = 0; i < nodes.length; i += 1) {
+						if (nodes[i].offsetTop <= line) found = Number(nodes[i].getAttribute("data-block"));
+						else break;
+					}
+					// A short last card can never reach the line, so the bottom of
+					// the page always belongs to it.
+					if (root.scrollTop + root.clientHeight >= root.scrollHeight - 4) {
+						found = Number(nodes[nodes.length - 1].getAttribute("data-block"));
+					}
+					markBlock(found);
+				},
+				[markBlock]
+			);
+
 			/** Switch sections with a fade; land instantly, never smooth-scroll. */
 			const gotoSection = useCallback((index, blockIndex) => {
 				setSectionIndex(index);
+				blockRef.current = blockIndex;
 				setActiveBlock(blockIndex);
 				view.scrollTop = 0;
 				if (viewRef.current) viewRef.current.scrollTop = 0;
@@ -1220,10 +1839,72 @@ window.__ModuleLoader__.load({
 					const el = root.querySelector('[data-block="' + blockIndex + '"]');
 					if (!el) return;
 					el.open = true;
-					// Instant jump: a smooth scroll would read as the old behavior.
-					root.scrollTop = Math.max(0, el.offsetTop - 12);
+					// Measured against the scroller, not offsetTop: offsetTop is
+					// relative to the nearest positioned ancestor, which includes the
+					// panel header and put the landing point past the title.
+					const top =
+						el.getBoundingClientRect().top -
+						root.getBoundingClientRect().top +
+						root.scrollTop;
+					// Clear the card's own top padding so the whole title shows.
+					root.scrollTop = Math.max(0, top - 20);
 				});
 			}, []);
+
+			/**
+			 * Where the footer button leads: the next `#` section of this document
+			 * first, and only past the last one does it move to the next document.
+			 * Stopping at a document boundary alone would skip the sections in
+			 * between.
+			 */
+			const nextStop = useMemo(() => {
+				if (!doc) return null;
+				const after = sectionIndex + 1;
+				if (after < sections.length) {
+					const section = sections[after];
+					return {
+						kind: "section",
+						index: after,
+						title: (section && section.title) || "§" + (after + 1),
+					};
+				}
+				return nextDoc ? { kind: "doc", path: nextDoc.path, title: docTitle(nextDoc) } : null;
+			}, [doc, sections, sectionIndex, nextDoc]);
+
+			/** The mirror of nextStop: the previous section, else the previous file. */
+			const prevStop = useMemo(() => {
+				if (!doc) return null;
+				const before = sectionIndex - 1;
+				if (before >= 0) {
+					const section = sections[before];
+					return {
+						kind: "section",
+						index: before,
+						title: (section && section.title) || "§" + (before + 1),
+					};
+				}
+				if (!doc.path) return null;
+				const at = allFiles.findIndex((entry) => entry.path === doc.path);
+				const before2 = at > 0 ? allFiles[at - 1] : null;
+				return before2 ? { kind: "doc", path: before2.path, title: docTitle(before2) } : null;
+			}, [doc, sections, sectionIndex, allFiles]);
+
+			anchorCtx.current = {
+				sections,
+				sectionIndex,
+				mode,
+				gotoSection,
+			};
+
+			// A new document starts at its own beginning, which is not where the
+			// previous one was left: the section index is per document.
+			const docPath = doc && doc.path ? doc.path : "";
+			useEffect(() => {
+				setSectionIndex(0);
+				blockRef.current = -1;
+				setActiveBlock(-1);
+				view.scrollTop = 0;
+			}, [docPath]);
 
 			const html = useMemo(() => {
 				if (!activeSection) return "";
@@ -1238,12 +1919,15 @@ window.__ModuleLoader__.load({
 							: '<div class="kb-block-body">' + block.html + "</div>"
 					)
 					.join("\n");
+				// Title first, then the metadata card, then the blocks.
 				return (
 					(activeSection.title && !activeSection.isHero
 						? '<div class="kb-section-head"><h2>' +
 						  PiMD.inline(activeSection.title) +
 						  "</h2></div>\n"
-						: "") + rendered
+						: "") +
+					(activeSection.header || "") +
+					rendered
 				);
 			}, [activeSection]);
 
@@ -1290,6 +1974,14 @@ window.__ModuleLoader__.load({
 			}, [doc, mode]);
 
 			// Boot: restore the previously open document, or ask for a directory.
+			// Runs after every render; the flag is only set by a settings save.
+			useEffect(() => {
+				if (!view.sourceChanged) return;
+				view.sourceChanged = false;
+				resetDocument();
+				void refresh(true);
+			});
+
 			useEffect(() => {
 				if (booted.current) return;
 				booted.current = true;
@@ -1303,25 +1995,6 @@ window.__ModuleLoader__.load({
 					}
 				});
 			}, [refresh, loadFile]);
-
-			/** The only action that changes the configured root. */
-			const setDefaultDir = useCallback(
-				async (path) => {
-					const name = splitPath(path).pop() || path;
-					try {
-						await api("/config", {
-							method: "POST",
-							body: { mode: "local", local: { name, path } },
-						});
-						setPickerOpen(false);
-						await refresh(true);
-						await loadConfig();
-					} catch (e) {
-						setError(e && e.message ? e.message : String(e));
-					}
-				},
-				[refresh, loadConfig]
-			);
 
 			/**
 			 * Browsing never changes the configured root. The picker is a
@@ -1476,8 +2149,14 @@ window.__ModuleLoader__.load({
 										const active = index === sectionIndex;
 										// Only the active section shows its ## children, so the
 										// nav stays short and the hierarchy stays readable.
+										// Each entry keeps its ORIGINAL block index: `data-block`
+										// is that index, and a section usually opens with an
+										// untitled lead block, so a filtered index would point at
+										// the block before the one the reader clicked.
 										const subs = active
-											? section.blocks.filter((block) => block.title)
+											? section.blocks
+													.map((block, at) => ({ block, at }))
+													.filter((entry) => entry.block.title)
 											: [];
 										return h(
 											"div",
@@ -1497,17 +2176,18 @@ window.__ModuleLoader__.load({
 												? h(
 														"div",
 														{ className: "kb-outline-subs" },
-														subs.map((block, blockIndex) =>
+														subs.map((entry) =>
 															h(
 																"button",
 																{
-																	key: "b" + blockIndex,
+																	key: "b" + entry.at,
 																	type: "button",
 																	className: "kb-outline-sub",
-																	"data-on": blockIndex === activeBlock ? "1" : undefined,
-																	onClick: () => gotoSection(index, blockIndex),
+																	"data-on": entry.at === activeBlock ? "1" : undefined,
+																	"data-block": entry.at,
+																	onClick: () => gotoSection(index, entry.at),
 																},
-																h("span", { className: "kb-outline-label" }, block.title)
+																h("span", { className: "kb-outline-label" }, entry.block.title)
 															)
 														)
 												  )
@@ -1523,9 +2203,18 @@ window.__ModuleLoader__.load({
 						className: "kb-view",
 						"data-mode": mode,
 						"data-blank": doc ? undefined : "1",
-						ref: viewRef,
+						ref: setViewNode,
 						onScroll: (e) => {
-							view.scrollTop = e.currentTarget.scrollTop;
+							const root = e.currentTarget;
+							view.scrollTop = root.scrollTop;
+							if (mode !== "html") return;
+							// One outline update per frame; a raw handler fires far
+							// more often than the highlight can change.
+							if (spyRaf.current) return;
+							spyRaf.current = requestAnimationFrame(() => {
+								spyRaf.current = 0;
+								syncOutline(viewRef.current);
+							});
 						},
 					},
 					error ? h("div", { className: "kb-banner" }, error) : null,
@@ -1552,20 +2241,83 @@ window.__ModuleLoader__.load({
 								className: "kb-doc kb-doc-plain",
 								dangerouslySetInnerHTML: { __html: markdownHtml },
 						  })
-						: h("div", {
-								key: "sec-" + sectionIndex,
-								// kb-doc scopes every component style; without it the
-								// hero, stats, toc and callout rules never match.
-								className: "kb-doc kb-fade",
-								dangerouslySetInnerHTML: { __html: html },
-						  })
+						: h(
+								"div",
+								{ key: "sec-" + sectionIndex, className: "kb-sec-wrap" },
+								h("div", {
+									// kb-doc scopes every component style; without it the
+									// hero, stats, toc and callout rules never match.
+									className: "kb-doc kb-fade",
+									dangerouslySetInnerHTML: { __html: html },
+								}),
+								prevStop || nextStop
+									? h(
+											"div",
+											{ className: "kb-next" },
+											h(
+												"div",
+												{ className: "kb-next-bar" },
+												prevStop
+													? h(
+															"button",
+															{
+																type: "button",
+																className: "kb-next-btn kb-prev",
+																"data-kind": prevStop.kind,
+																onClick: () =>
+																	prevStop.kind === "section"
+																		? gotoSection(prevStop.index, -1)
+																		: void pickFile(prevStop.path),
+															},
+															h("span", { className: "kb-next-arrow" }, "\u2190"),
+															h(
+																"span",
+																{ className: "kb-next-text" },
+																h(
+																	"span",
+																	{ className: "kb-next-label" },
+																	t(prevStop.kind === "section" ? "prevSection" : "prevChapter")
+																),
+																h("span", { className: "kb-next-title" }, prevStop.title)
+															)
+													  )
+													: h("span", { className: "kb-next-slot" }),
+												nextStop
+													? h(
+															"button",
+															{
+																type: "button",
+																className: "kb-next-btn kb-next-btn-forward",
+																"data-kind": nextStop.kind,
+																onClick: () =>
+																	nextStop.kind === "section"
+																		? gotoSection(nextStop.index, -1)
+																		: void pickFile(nextStop.path),
+															},
+															h(
+																"span",
+																{ className: "kb-next-text" },
+																h(
+																	"span",
+																	{ className: "kb-next-label" },
+																	t(nextStop.kind === "section" ? "nextSection" : "nextChapter")
+																),
+																h("span", { className: "kb-next-title" }, nextStop.title)
+															),
+															h("span", { className: "kb-next-arrow" }, "\u2192")
+													  )
+													: h("span", { className: "kb-next-slot" })
+											)
+									  )
+									: null
+						  )
 					)
 				),
 				pickerOpen
 					? h(DirectoryPicker, {
 							startPath: defaultPath,
+							focusPath: view.file || (doc && doc.path) || "",
 							onClose: () => setPickerOpen(false),
-							onPickDir: (path) => void setDefaultDir(path),
 							onPickFile: (filePath) => void pickFile(filePath),
 							t,
 					  })
@@ -1577,6 +2329,10 @@ window.__ModuleLoader__.load({
 			zh: {
 				panel: "知识力量",
 				settingsTitle: "知识力量",
+				nextChapter: "下一章",
+				nextSection: "下一节",
+				prevChapter: "上一章",
+				prevSection: "上一节",
 				loading: "读取配置…",
 				loadFailed: "读取配置失败：",
 				save: "保存",
@@ -1591,37 +2347,45 @@ window.__ModuleLoader__.load({
 				up: "上一级",
 				pickerTitle: "选择目录",
 				cancel: "取消",
-				setDefaultDir: "设为默认目录",
-				setDefaultHint: "把这个目录保存为知识力量的默认目录",
-				browseHint: "浏览不会改变默认目录；点文件直接打开。",
 				outsideRoot: "默认目录之外：",
 				noSubdir: "（没有子目录或 Markdown 文件）",
 				chooseDir: "选择目录",
 				outline: "目录",
 				chaptersUnit: "章",
-				modeHeading: "文档来源（三选一）",
-				modeHint: "三种来源只能启用一种。切换不会丢失另外两种的设置，随时可以切回来。",
+				settingsIntro: "选择文档来源，改动立即生效。",
+				modeHeading: "文档来源",
+				modeDesc: "文档来源。",
 				modeLocal: "本地目录",
-				modePublic: "公开仓库",
-				modePrivate: "私有仓库",
 				localHeading: "本地目录",
+				localDesc: "文档所在目录。",
 				pickDirectory: "选择目录…",
+				pickDirectoryLabel: "目录位置",
 				pickFailed: "打开目录选择器失败：",
 				pathPlaceholder: "/绝对路径/到/文档目录",
-				namePlaceholder: "显示名称（可选）",
-				publicHeading: "公开仓库地址",
-				publicHint: "浅克隆到 ~/.dsh-knowledge-is-power/repos/，保存时会自动拉取一次。",
-				privateHeading: "私有仓库",
-				tokenConfigured: "Token 已配置",
-				tokenMissing: "Token 未配置",
-				tokenReplacePlaceholder: "输入新 Token 以替换",
-				tokenSave: "保存 Token",
-				tokenClear: "清除 Token",
-				tokenSaved: "Token 已保存。",
-				tokenCleared: "Token 已清除。",
-				tokenFailed: "Token 操作失败：",
-				tokenHint:
-					"需要一个 GitHub Personal Access Token（classic 勾选 repo，或 fine-grained 授予该仓库 Contents 只读）。Token 存在 DSH 凭据库，不写入配置文件，也不会进入克隆目录的 .git/config。",
+				modeRepo: "GitHub 仓库",
+				repoHeading: "GitHub 仓库地址",
+				repoDesc: "要阅读的仓库。",
+				repoInvalid: "只支持 GitHub 仓库地址，例如 https://github.com/owner/repo",
+				deployKeyHeading: "Deploy Key",
+				deployKeyHint:
+					"仓库是私有的、或者需要用这个仓库写东西时，把公钥加到仓库的 Settings → Deploy keys；需要写入还要勾选 Allow write access。",
+				keyGenerating: "生成中…",
+				keyMissing: "未生成",
+				copyKey: "复制公钥",
+				copied: "已复制",
+				copyFailed: "复制失败，请手动从 ~/.dsh-knowledge-is-power/keys/id_ed25519.pub 取",
+				checkHeading: "连通性",
+				checkRun: "测试连通性",
+				checking: "检测中…",
+				checkGit: "git",
+				checkGh: "gh",
+				checkRead: "读取",
+				checkWrite: "写入",
+				notInstalled: "未安装",
+				notLoggedIn: "未登录",
+				loggedIn: "已登录",
+				checkFailed: "测试失败：",
+				privateHeading: "GitHub 仓库地址",
 				syncing: "同步中…",
 				modeMarkdown: "Markdown",
 				modeHint_html: "按教程标签渲染（目录、提示框、图谱、自测）",
@@ -1633,6 +2397,11 @@ window.__ModuleLoader__.load({
 			en: {
 				panel: "Knowledge power",
 				settingsTitle: "Knowledge power",
+				nextChapter: "Next chapter",
+				nextSection: "Next section",
+				prevChapter: "Previous chapter",
+				prevSection: "Previous section",
+				settingsIntro: "Choose where documents come from; changes apply at once.",
 				loading: "Reading configuration…",
 				loadFailed: "Could not read configuration: ",
 				save: "Save",
@@ -1647,37 +2416,54 @@ window.__ModuleLoader__.load({
 				up: "Up one level",
 				pickerTitle: "Choose a directory",
 				cancel: "Cancel",
-				setDefaultDir: "Set as default",
-				setDefaultHint: "Save this directory as the knowledge base default",
-				browseHint: "Browsing does not change the default; click a file to open it.",
 				outsideRoot: "Outside the default root: ",
 				noSubdir: "(no sub-directory or Markdown file)",
 				chooseDir: "Choose directory",
 				outline: "Outline",
 				chaptersUnit: "chapters",
-				modeHeading: "Document source (pick one)",
-				modeHint: "Only one source is active. Switching keeps the other two settings, so you can switch back at any time.",
+				modeHeading: "Document source",
+				modeDesc: "Where documents come from.",
 				modeLocal: "Local directory",
 				modePublic: "Public repository",
 				modePrivate: "Private repository",
 				localHeading: "Local directory",
+				localDesc: "The folder that holds them.",
 				pickDirectory: "Choose directory…",
+				pickDirectoryLabel: "Directory",
 				pickFailed: "Could not open the directory picker: ",
 				pathPlaceholder: "/absolute/path/to/docs",
-				namePlaceholder: "Display name (optional)",
-				publicHeading: "Public repository URL",
-				publicHint: "Shallow-cloned into ~/.dsh-knowledge-is-power/repos/ and fetched once when saved.",
-				privateHeading: "Private repository",
-				tokenConfigured: "Token configured",
-				tokenMissing: "Token not configured",
-				tokenReplacePlaceholder: "Enter a new token to replace",
-				tokenSave: "Save token",
-				tokenClear: "Clear token",
-				tokenSaved: "Token saved.",
-				tokenCleared: "Token cleared.",
-				tokenFailed: "Token operation failed: ",
+				publicHeading: "GitHub repository URL",
+				modeRepo: "GitHub repository",
+				repoHeading: "GitHub repository URL",
+				repoDesc: "The repository to read from.",
+				repoInvalid: "Only GitHub repository URLs work, e.g. https://github.com/owner/repo",
+				deployKeyHeading: "Deploy key",
+				deployKeyHint:
+					"A private repository, or writing to it, needs this key: add the public key under Settings → Deploy keys, and tick Allow write access if you need to push.",
+				keyGenerating: "Generating…",
+				keyMissing: "Not generated",
+				copyKey: "Copy public key",
+				copied: "Copied",
+				copyFailed: "Copy failed; read ~/.dsh-knowledge-is-power/keys/id_ed25519.pub",
+				checkHeading: "Connectivity",
+				checkRun: "Test connection",
+				checking: "Testing…",
+				checkGit: "git",
+				checkGh: "gh",
+				checkRead: "Read",
+				checkWrite: "Write",
+				notInstalled: "not installed",
+				notLoggedIn: "not signed in",
+				loggedIn: "signed in",
+				checkFailed: "Test failed: ",
+				privateHeading: "GitHub repository URL",
 				tokenHint:
-					"Needs a GitHub personal access token (classic with repo scope, or fine-grained with Contents read access to this repository). It is stored in the DSH credential store, never in configuration, and never written into the clone's .git/config.",
+					"Prefer a fine-grained token: authorise only this repository with Contents: Read, so it is scoped to the repository instead of the whole account.",
+				tokenCreate: "Create a token for this repo",
+				tokenCovers: "Token can read",
+				tokenKindFine: "repository-scoped",
+				tokenKindClassic: "account-wide",
+				tokenRejected: "The token cannot read this repository",
 				syncing: "Syncing…",
 				modeMarkdown: "Markdown",
 				modeHint_html: "按教程标签渲染（目录、提示框、图谱、自测）",

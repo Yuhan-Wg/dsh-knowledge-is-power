@@ -20,15 +20,17 @@
 
 ## 特性
 
-- **三种来源，随时切换**：本地目录 / 公开 GitHub 仓库 / 私有 GitHub 仓库（Personal Access Token）。切换时各自的配置互不覆盖。
+- **两种来源，随时切换**：本地目录 / GitHub 仓库（公开私有同一种，用 Deploy Key 认证）。切换时各自的配置互不覆盖。
 - **三种阅读方式**，同一份源文件：
   - **HTML** —— 按教程风格渲染，支持自定义标签（hero、统计行、目录卡片、提示框、架构图谱、自测题、卡片组）
-  - **Markdown** —— 标准 Markdown 预览，自定义标签被剥离，正文一字不丢
+  - **Markdown** —— 纯 Markdown 预览，自定义标签被剥离，正文一字不丢
   - **RAW** —— 原始文件内容
+- **Markdown 原生语法全覆盖**（两种预览都支持）：ATX / Setext 标题、围栏与缩进代码块、嵌套引用与列表、任务列表、表格、分隔线、链接引用定义、行内 / 引用式 / 自动链接、图片、删除线、硬换行、反斜杠转义
+- **原始 HTML 走白名单**：只放行 `kbd`、`details`、`br` 这类安全标签，事件属性与 `javascript:` 链接一律剥掉
 - **章节导航只来自 Markdown 原生 `#` / `##`**：一级条目 = `#` 标题，二级条目 = `##` 标题并跟随当前章展开；`###` 及更深只作为正文小标题。不依赖任何自定义标签。
 - **Finder 风格多级目录选择器**，只显示相对路径。
 - **全部手动刷新**：没有任何定时器。想更新时自己点刷新。
-- **仓库同步**用浅克隆，Token 只出现在进程环境里，不写进 `.git/config`。
+- **仓库同步**用浅克隆，认证用本机生成的 Deploy Key，私钥不离开本机，页面只显示指纹和复制按钮；本机 `gh` 已登录时自动回退到它的凭据通道。
 
 ## 安装
 
@@ -68,10 +70,10 @@ plugin_manager install_bundle target=git+https://github.com/Yuhan-Wg/dsh-knowled
 
 | 配置项 | 说明 |
 |---|---|
-| 来源类型 | 本地目录 / 公开仓库 / 私有仓库，三选一 |
+| 来源类型 | 本地目录 / GitHub 仓库，二选一 |
 | 本地目录 | 用内置目录选择器挑选；也可在插件顶栏临时浏览别的目录，**不会改动默认目录** |
-| 公开仓库 | 填仓库 URL，如 `https://github.com/user/repo` |
-| 私有仓库 | 仓库 URL + GitHub Personal Access Token（需 `repo` 读权限） |
+| GitHub 仓库 | 填仓库 URL（公开私有都行，`.../tree/main` 也认） |
+| 仓库授权 | 自动生成 Deploy Key；私有仓库把公钥加到仓库的 Deploy keys，需要写入再勾 Allow write access |
 
 ## 文档
 
@@ -80,17 +82,18 @@ plugin_manager install_bundle target=git+https://github.com/Yuhan-Wg/dsh-knowled
 | [docs/TAGS.md](docs/TAGS.md) | **自定义标签完整语法参考**（每个标签的模板、属性、真实用例） |
 | [docs/MARKDOWN.md](docs/MARKDOWN.md) | 怎样写出符合本插件渲染要求的 Markdown 文档 |
 | [docs/DETAIL.md](docs/DETAIL.md) | 插件功能细节与实现说明 |
-| [skill/](skill/) | 给 Agent 用的写作 Skill：装进 DSH 后可直接让它按规范产出文档 |
+| [.agents/skills/](.agents/skills/) | 给 Agent 用的写作 Skill：装进 DSH 后可直接让它按规范产出文档 |
 
 ## 装上写作 Skill
 
-仓库里的 `skill/knowledge-is-power-markdown/` 是一个 DSH Skill，装好后 Agent 就能按本插件的规范产出文档。把整个目录复制到技能根目录之一：
+仓库里的 `.agents/skills/knowledge-is-power-markdown/` 是一个 DSH Skill，装好后 Agent 就能按本插件的规范产出文档。它放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录。**在本仓库里开会话时自动就能看到**，不需要任何复制。
+
+要在别的项目里用，把目录复制到那个项目的技能根：
 
 ```bash
-cp -R skill/knowledge-is-power-markdown ~/.dsh/skills/
+cp -R .agents/skills/knowledge-is-power-markdown <你的项目>/.agents/skills/
+# 或者放到全局：~/.dsh/skills/
 ```
-
-（也可放到项目的 `.dsh/skills/`、`.agents/skills/`，或 `~/.agents/skills/`。）复制后在会话里就能看到 `knowledge-is-power-markdown`。
 
 ## 开发
 

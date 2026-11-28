@@ -1,4 +1,7 @@
 
+/* The tutorial palette belongs to the reading panel only. The settings page
+   lives inside the host application and must use the host's own tokens, so it
+   gets no palette of its own — otherwise it paints its own background. */
 .kb-root {
   --bg-0: #faf7f2;
   --bg-1: #fffdf9;
@@ -302,7 +305,9 @@
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
 }
 .kb-doc blockquote p { margin: 6px 0; }
-.kb-doc code {
+/* Inline code only: nowrap belongs here, but on a code element inside pre it
+   collapses the newlines and the whole block becomes one line. */
+.kb-doc :not(pre) > code {
   font-family: var(--font-mono);
   font-size: .875em; padding: 1.5px 5px; border-radius: 4px;
   background: var(--bg-3); color: var(--accent-2);
@@ -316,7 +321,7 @@
   border: 1px solid var(--bg-4);
   font-family: var(--font-mono); font-size: 13px;
 }
-.kb-doc pre.kb-code code {
+.kb-doc pre code {
   padding: 0; border: 0; background: none; color: inherit;
   font-size: inherit; white-space: pre;
 }
@@ -460,37 +465,374 @@
   background: var(--warn-dim);
 }
 
-/* ---------------- settings section ---------------- */
-.kb-section { max-width: 640px; padding: 4px 2px 40px; font-size: 14px; color: var(--fg-1); }
-.kb-section h3 { margin: 0 0 10px; font-size: 17px; font-weight: 700; color: var(--fg-0); }
-.kb-section h4 {
-  margin: 24px 0 8px; font-size: 12px; font-weight: 700;
+/* The file already open stays marked in the picker. */
+.kb-pick-file[data-on="1"] {
+  background: var(--accent-dim);
+}
+
+.kb-pick-file[data-on="1"] .kb-pick-name {
+  color: var(--accent-2);
+  font-weight: 600;
+}
+
+/* Token row: an action link above the guidance, both in the note line. */
+.kb-token-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kb-inline-link {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-business-primary);
+  text-decoration: none;
+}
+
+.kb-inline-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---------------- document frontmatter ----------------
+   Metadata that used to be invisible or spilled into the body as raw YAML. */
+.kb-meta {
+  margin: 0 0 28px;
+  padding: 0 0 20px;
+  border-bottom: 1px solid var(--bg-4);
+}
+
+.kb-doc .kb-meta-title {
+  margin: 0 0 12px;
+  font-size: 30px;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--fg-0);
+  border: none;
+  padding: 0;
+}
+
+.kb-meta-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.kb-meta-tag {
+  padding: 2px 9px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.kb-meta-line {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+}
+
+.kb-meta-scope {
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  line-height: 1.8;
   color: var(--fg-2);
-  text-transform: uppercase; letter-spacing: .5px;
+  white-space: pre-line;
 }
-.kb-hint { font-size: 13px; line-height: 1.7; color: var(--fg-2); }
-.kb-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+
+/* Deploy key: a fingerprint, not the key itself. */
+.kb-keyprint {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Connectivity results: one line per probe, tinted as a whole.
+   Red = cannot read, blue = read-only key, green = read and write. */
+.kb-check {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kb-check-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: inherit;
+}
+
+.kb-check-name {
+  min-width: 32px;
+  opacity: 0.7;
+}
+
+.kb-check-value { font-family: var(--font-mono); }
+.kb-check-text { opacity: 0.82; }
+
+.kb-check[data-tone="good"] { color: var(--dsw-alias-state-success-primary); }
+.kb-check[data-tone="readonly"] { color: var(--dsw-alias-state-business-primary); }
+.kb-check[data-tone="blocked"] { color: var(--dsw-alias-state-danger-label); }
+
+/* ---------------- chapter footer ----------------
+   Two ends of one bar: previous on the left, next on the right. Nothing is
+   centred — a reader scanning for "what's next" looks to the same corner every
+   time. */
+.kb-next {
+  margin: 40px 0 8px;
+  padding: 0 20px;
+}
+
+.kb-next-bar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+/* Keeps the single-button case pinned to its own end instead of drifting. */
+.kb-next-slot { flex: 1 1 0; }
+
+.kb-next-btn {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 46%;
+  padding: 12px 16px;
+  border: 1px solid var(--bg-4);
+  border-radius: var(--radius);
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+}
+
+.kb-next-btn:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-dim);
+}
+
+.kb-next-btn:active { transform: translateY(1px); }
+
+.kb-next-btn:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+/* The previous button reads toward the left edge, so its text is right-aligned. */
+.kb-prev {
+  margin-right: auto;
+  text-align: right;
+}
+
+.kb-prev .kb-next-text { align-items: flex-end; }
+
+.kb-next-btn-forward {
+  margin-left: auto;
+  text-align: left;
+}
+
+.kb-next-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kb-next-label {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+  letter-spacing: 0.02em;
+}
+
+.kb-next-title {
+  font-weight: 600;
+  color: var(--fg-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-next-arrow {
+  flex: none;
+  color: var(--accent-2);
+  font-size: 16px;
+}
+
+/* ---------------- settings section ----------------
+   Follows the host settings pages: a section header, then one row per field
+   with the label block on the left and the control on the right. Colours come
+   from the host's own tokens, so the panel tracks the active theme. */
+
+.kb-section {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 720px;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Section header. */
+.kb-section-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.kb-section-intro {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Field rows. */
+.kb-rows { display: flex; flex-direction: column; }
+
+.kb-row-wrap { border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
+.kb-row-wrap:last-child { border-bottom: none; }
+
+.kb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 16px 0;
+}
+
+/* A note that is too long to sit beside the control spans the row. */
+.kb-row-note {
+  padding: 0 0 16px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.kb-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kb-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.kb-row-desc {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.kb-row-control {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Text and select controls use the host input treatment. */
 .kb-input {
-  width: 100%; height: 32px; padding: 0 10px; border-radius: var(--radius-sm); box-sizing: border-box;
-  border: 1px solid var(--bg-4);
-  background: var(--bg-1); color: var(--fg-0);
-  font: inherit; font-size: 13.5px; outline: none;
-  transition: border-color .12s ease, box-shadow .12s ease;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
 }
+
 .kb-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-dim);
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
 }
-.kb-token {
-  margin-top: 12px; padding: 13px; border-radius: var(--radius);
-  border: 1px solid var(--bg-4);
-  background: var(--bg-2);
+
+.kb-input::placeholder { color: var(--dsw-alias-label-tertiary); }
+.kb-input:disabled { opacity: 0.6; cursor: default; }
+
+/* An enum picker holds a few short options; a field-width dropdown reads as
+   a text field the user is expected to fill. */
+.kb-select { min-width: 160px; max-width: 200px; cursor: pointer; }
+
+/* A path is long, so it gets more room than a URL, but not the whole row. */
+.kb-path { width: 340px; }
+.kb-repo { width: 340px; }
+.kb-token-input { width: 340px; }
+
+/* Secondary buttons: a transparent fill with a hairline outline. */
+.kb-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  white-space: nowrap;
 }
-.kb-token-state { margin-bottom: 9px; font-size: 12px; font-weight: 640; }
-.kb-token-state span { color: var(--warn); }
-.kb-token-state span[data-on="1"] { color: var(--ok); }
-.kb-msg { margin-top: 12px; font-size: 12px; line-height: 1.65; }
-.kb-msg[data-kind="error"] { color: var(--danger); }
-.kb-msg[data-kind="ok"] { color: var(--ok); }
+
+@media (hover: hover) {
+  .kb-btn:hover:not([disabled]) { background: var(--dsw-alias-interactive-bg-hover); }
+}
+
+.kb-btn[disabled] { opacity: 0.45; cursor: default; }
+
+/* A quiet inline action, not a button. */
+.kb-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.kb-link:hover:not([disabled]) { color: var(--dsw-alias-state-danger-label); }
+.kb-link[disabled] { opacity: 0.5; cursor: default; }
+
+.kb-msg { margin-top: -12px; font-size: 12px; line-height: 18px; }
+.kb-msg[data-kind="error"] { color: var(--dsw-alias-state-danger-label); }
+.kb-msg[data-kind="ok"] { color: var(--dsw-alias-state-success-primary); }
+/* "Fill this in first" is a status, not a success. */
+.kb-msg[data-kind="notice"] { color: var(--dsw-alias-label-tertiary); }
 
 /*__COMPONENT_CSS__*/

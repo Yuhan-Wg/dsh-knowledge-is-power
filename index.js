@@ -1,25 +1,22 @@
 /**
- * Knowledge power — Host half.
+ * 知识力量 — Host half.
  *
- * One active source, chosen from three modes: a local directory, a public GitHub
- * repository, or a private GitHub repository. The active source is scanned for
- * Markdown files on a fixed interval and served to the Client over read-only
- * JSON routes. Switching modes keeps the other modes' settings, so switching
- * back restores them.
- *
- * A private repository needs a GitHub personal access token. The token is stored
- * through the credential service as a record, never in configuration, and it is
- * passed to git through `-c http.extraheader` so it is not written into the
- * clone's `.git/config`.
+ * Scans a local directory or a GitHub repository for Markdown files and serves
+ * them to the panel. Repository access uses a Deploy Key generated here on
+ * first use: the private half stays in ~/.dsh-knowledge-is-power/keys and never
+ * leaves the machine, and the public half is copied into the repository's
+ * Deploy keys by the user. That keeps credentials out of the URL and out of the
+ * page.
  *
  * Routes (all under /knowledge-is-power):
- *   GET  /tree            active source files and scan generation
- *   GET  /file?path=…     one file's text, size, mtime
- *   GET  /config          mode, per-mode settings, interval, token presence
- *   POST /config          save mode and per-mode settings
- *   POST /token           store the GitHub token
- *   DELETE /token         forget the GitHub token
- *   POST /sync            clone or update the repository for the active mode
+ *   GET  /tree            the scanned file list
+ *   GET  /file?path=      one document
+ *   GET  /config          mode, settings, deploy key presence
+ *   POST /config          write the settings
+ *   POST /sync            re-read the active source
+ *   GET  /browse?path=    directory listing for the picker
+ *   GET  /key             the Deploy Key public half + fingerprint
+ *   POST /check           gh/git availability and read/write reachability
  */
 
 import { execFile } from 'node:child_process'
@@ -41,12 +38,85 @@ const MAX_FILES = 5000
 const MAX_DEPTH = 12
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const WRITE_HEADER = 'x-mdb-write'
-const TOKEN_KEY = 'knowledge-is-power/github-token'
+const KEY_DIR = join(homedir(), '.dsh-knowledge-is-power', 'keys')
+const KEY_PATH = join(KEY_DIR, 'id_ed25519')
 
-const MODES = ['local', 'public', 'private']
+const MODES = ['local', 'repo']
+// The two repository modes were merged; old profiles still say public/private.
+const LEGACY_MODES = new Set(['public', 'private'])
 const GIT_TIMEOUT = 240000
 
 /** Accept only GitHub HTTPS or SSH remotes, and derive a stable local slug. */
+/** The Deploy Key used for every repository operation. */
+let cachedKey = null
+
+/** The public half plus a short fingerprint; the private half never leaves disk. */
+async function deployKey() {
+  if (cachedKey) return cachedKey
+  await fs.mkdir(KEY_DIR, { recursive: true, mode: 0o700 })
+  let present = true
+  try {
+    await fs.stat(KEY_PATH)
+  } catch {
+    present = false
+  }
+  if (!present) {
+    await execFileAsync(
+      'ssh-keygen',
+      ['-t', 'ed25519', '-N', '', '-C', 'dsh-knowledge-is-power', '-f', KEY_PATH],
+      { timeout: 30000 },
+    )
+    try {
+      await fs.chmod(KEY_PATH, 0o600)
+    } catch {
+      /* best effort */
+    }
+  }
+  const publicKey = (await fs.readFile(`${KEY_PATH}.pub`, 'utf8')).trim()
+  let fingerprint = ''
+  try {
+    const { stdout } = await execFileAsync('ssh-keygen', ['-l', '-f', `${KEY_PATH}.pub`], { timeout: 15000 })
+    const hit = /SHA256:[A-Za-z0-9+/=]+/.exec(stdout)
+    if (hit) fingerprint = hit[0]
+  } catch {
+    /* a missing fingerprint is cosmetic */
+  }
+  cachedKey = { publicKey, fingerprint, path: KEY_PATH }
+  return cachedKey
+}
+
+/**
+ * ssh's command line, so git uses this key and nothing else. accept-new keeps
+ * the first connection working without prompting, which a GUI has no way to do.
+ */
+async function sshEnv() {
+  const key = await deployKey()
+  return {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ASKPASS: 'echo',
+    GIT_SSH_COMMAND: `ssh -i ${JSON.stringify(key.path)} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15`,
+  }
+}
+
+/** Run a command and describe the outcome without throwing. */
+async function probe(command, args, options) {
+  try {
+    const { stdout, stderr } = await execFileAsync(command, args, {
+      timeout: 30000,
+      ...options,
+    })
+    return { ok: true, stdout: String(stdout || ''), stderr: String(stderr || '') }
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return { ok: false, missing: true }
+    return {
+      ok: false,
+      stdout: String((error && error.stdout) || ''),
+      stderr: String((error && (error.stderr || error.message)) || ''),
+    }
+  }
+}
+
 function parseGitHubUrl(value) {
   const text = String(value || '').trim()
   if (!text) return null
@@ -54,7 +124,8 @@ function parseGitHubUrl(value) {
   let owner = ''
   let repo = ''
 
-  const https = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?(?:[?#].*)?$/.exec(text)
+  // A pasted browser URL often carries a branch: .../tree/main or /blob/main/x.
+  const https = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:\/[^?#]*)?(?:[?#].*)?$/.exec(text)
   const ssh = /^git@github\.com:([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?$/.exec(text)
 
   if (https) {
@@ -69,20 +140,33 @@ function parseGitHubUrl(value) {
 
   repo = repo.replace(/\.git$/, '')
   if (!owner || !repo) return null
-  return { owner, repo, slug: `${owner}--${repo}`, https: `https://github.com/${owner}/${repo}.git` }
+  return {
+    owner,
+    repo,
+    slug: `${owner}--${repo}`,
+    https: `https://github.com/${owner}/${repo}.git`,
+    ssh: `git@github.com:${owner}/${repo}.git`,
+  }
 }
 
 function readSettings(config) {
   const raw = config && typeof config === 'object' ? config : {}
-  const mode = MODES.includes(raw.mode) ? raw.mode : 'local'
+  // A profile written before the merge says public/private and keeps the URL in
+  // that key, so it is read back into the single repository slot.
+  const legacy = LEGACY_MODES.has(raw.mode)
+  const mode = legacy ? 'repo' : MODES.includes(raw.mode) ? raw.mode : 'local'
+  const migrated = legacy
+    ? (raw.private?.url || raw.public?.url || '')
+    : ''
+  const url =
+    typeof raw.repo?.url === 'string' ? raw.repo.url : typeof migrated === 'string' ? migrated : ''
   return {
     mode,
     local: {
       name: typeof raw.local?.name === 'string' ? raw.local.name : '',
       path: typeof raw.local?.path === 'string' ? raw.local.path : '',
     },
-    public: { url: typeof raw.public?.url === 'string' ? raw.public.url : '' },
-    private: { url: typeof raw.private?.url === 'string' ? raw.private.url : '' },
+    repo: { url },
   }
 }
 
@@ -98,13 +182,16 @@ function activeRoot(settings) {
     }
   }
 
-  const parsed = parseGitHubUrl(settings[settings.mode].url)
+  const parsed = parseGitHubUrl(settings.repo.url)
   if (!parsed) return null
   return {
-    mode: settings.mode,
+    mode: 'repo',
     name: `${parsed.owner}/${parsed.repo}`,
     path: join(homedir(), '.dsh-knowledge-is-power', 'repos', parsed.slug),
-    repo: parsed.https,
+    // SSH, so the Deploy Key is what authenticates; no secret in the URL.
+    repo: parsed.ssh,
+    owner: parsed.owner,
+    repoName: parsed.repo,
     slug: parsed.slug,
   }
 }
@@ -181,16 +268,12 @@ function signatureOf(files, truncated) {
 }
 
 /** Strip anything credential-shaped out of a git error before it leaves the Host. */
-function sanitizeGitMessage(message, token) {
-  let text = String(message || '')
-  text = text.replace(/AUTHORIZATION:\s*basic\s+[A-Za-z0-9+/=]+/gi, 'AUTHORIZATION: basic ***')
-  text = text.replace(/https:\/\/[^@\s]+@/g, 'https://***@')
-  if (token && token.length >= 8) {
-    text = text.split(token).join('***')
-    const basic = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64')
-    text = text.split(basic).join('***')
-  }
-  return text
+function sanitizeGitMessage(message) {
+  return String(message || '')
+    // Never echo a credential-bearing remote back to the page.
+    .replace(/https:\/\/[^@\s]+@/g, 'https://')
+    .replace(/x-access-token:[^@\s]*/g, 'x-access-token:***')
+    .trim()
 }
 
 function isInside(rootPath, target) {
@@ -202,7 +285,6 @@ export const inject = ['webServer']
 
 export function apply(ctx, initialConfig) {
   let settings = readSettings(initialConfig)
-  const credentials = ctx.get('credentials')
 
   const state = {
     generation: 0,
@@ -218,39 +300,35 @@ export function apply(ctx, initialConfig) {
     lastSync: null,
   }
 
-  async function readToken() {
-    if (!credentials) return null
-    try {
-      const record = await credentials.readRecord(TOKEN_KEY)
-      return record && typeof record.key === 'string' && record.key ? record.key : null
-    } catch {
-      return null
-    }
-  }
 
-  async function tokenInfo() {
-    if (!credentials) return { configured: false, writable: false, available: false }
-    try {
-      const info = await credentials.describeRecord(TOKEN_KEY)
-      return { configured: Boolean(info.configured), writable: Boolean(info.writable), available: true }
-    } catch {
-      return { configured: false, writable: false, available: true }
-    }
-  }
-
-  function gitAuthArgs(token) {
-    if (!token) return []
-    const basic = Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64')
-    return ['-c', `http.extraheader=AUTHORIZATION: basic ${basic}`]
-  }
-
-  const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'echo' }
 
   /** Clone the repository for a repository mode, or update an existing clone. */
-  async function syncRepo(root, token) {
-    const auth = gitAuthArgs(token)
-    const dest = root.path
+  /**
+   * Git with gh's credential helper. The Deploy Key is the intended channel, but
+   * a machine already signed in to gh can still reach the repository, and
+   * refusing to use it would break a setup that worked a minute ago.
+   */
+  async function ghEnv() {
+    return {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_ASKPASS: 'echo',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '!gh auth git-credential',
+    }
+  }
 
+  /** Whether gh exists and is signed in. */
+  async function ghReady() {
+    const version = await probe('gh', ['--version'])
+    if (!version.ok) return false
+    const auth = await probe('gh', ['auth', 'status'])
+    return auth.ok
+  }
+
+  async function syncRepo(root) {
+    const dest = root.path
     let hasClone = false
     try {
       await fs.stat(join(dest, '.git'))
@@ -259,40 +337,61 @@ export function apply(ctx, initialConfig) {
       hasClone = false
     }
 
-    try {
-      if (hasClone) {
-        let branch = 'HEAD'
-        try {
-          const { stdout } = await execFileAsync('git', ['-C', dest, 'rev-parse', '--abbrev-ref', 'HEAD'], {
-            env: gitEnv,
-            timeout: 30000,
+    // Try the Deploy Key first; fall back to gh only when it is clearly the
+    // credential that is missing, not when the repository itself is absent.
+    const channels = [{ name: 'deploy-key', env: await sshEnv(), url: root.repo }]
+    if (await ghReady()) {
+      channels.push({
+        name: 'gh',
+        env: await ghEnv(),
+        url: `https://github.com/${root.name}.git`,
+      })
+    }
+
+    let lastError = null
+    for (const channel of channels) {
+      try {
+        if (hasClone) {
+          // The clone remembers its origin, so a channel switch also needs the
+          // remote rewritten when it moves between ssh and https.
+          const current = await probe('git', ['-C', dest, 'remote', 'get-url', 'origin'], { env: channel.env })
+          if (current.ok && current.stdout.trim() && current.stdout.trim() !== channel.url) {
+            await probe('git', ['-C', dest, 'remote', 'set-url', 'origin', channel.url], { env: channel.env })
+          }
+          let branch = 'HEAD'
+          const head = await probe('git', ['-C', dest, 'rev-parse', '--abbrev-ref', 'HEAD'], { env: channel.env })
+          if (head.ok && head.stdout.trim()) branch = head.stdout.trim()
+          await execFileAsync('git', ['-C', dest, 'fetch', '--depth', '1', 'origin', branch], {
+            env: channel.env,
+            timeout: GIT_TIMEOUT,
           })
-          if (stdout.trim()) branch = stdout.trim()
-        } catch {
-          /* fall back to HEAD */
+          await execFileAsync('git', ['-C', dest, 'reset', '--hard', 'FETCH_HEAD'], {
+            env: channel.env,
+            timeout: 60000,
+          })
+          return 'updated'
         }
-        await execFileAsync('git', [...auth, '-C', dest, 'fetch', '--depth', '1', 'origin', branch], {
-          env: gitEnv,
+
+        await fs.mkdir(join(homedir(), '.dsh-knowledge-is-power', 'repos'), { recursive: true })
+        await execFileAsync('git', ['clone', '--depth', '1', channel.url, dest], {
+          env: channel.env,
           timeout: GIT_TIMEOUT,
         })
-        await execFileAsync('git', ['-C', dest, 'reset', '--hard', 'FETCH_HEAD'], {
-          env: gitEnv,
-          timeout: 60000,
-        })
-        return 'updated'
+        return 'cloned'
+      } catch (error) {
+        lastError = error
+        const detail = (error && (error.stderr || error.message)) || ''
+        const authProblem = /permission denied|could not read from remote|authentication failed|repository not found|403|401/i.test(detail)
+        // Only a credential problem is worth another channel; a missing
+        // repository fails the same way everywhere.
+        if (!authProblem) break
       }
-
-      await fs.mkdir(join(homedir(), '.dsh-knowledge-is-power', 'repos'), { recursive: true })
-      await execFileAsync('git', [...auth, 'clone', '--depth', '1', root.repo, dest], {
-        env: gitEnv,
-        timeout: GIT_TIMEOUT,
-      })
-      return 'cloned'
-    } catch (error) {
-      const detail = (error && (error.stderr || error.message)) || '未知错误'
-      throw new Error(sanitizeGitMessage(detail, token))
     }
+
+    const detail = (lastError && (lastError.stderr || lastError.message)) || '未知错误'
+    throw new Error(sanitizeGitMessage(detail))
   }
+
 
   async function scan() {
     if (state.scanning) return
@@ -342,11 +441,7 @@ export function apply(ctx, initialConfig) {
     if (state.syncing && !opts.force) return { skipped: true, reason: 'busy' }
     state.syncing = true
     try {
-      const token = root.mode === 'private' ? await readToken() : null
-      if (root.mode === 'private' && !token) {
-        throw new Error('私有仓库需要先填写 GitHub Token')
-      }
-      const action = await syncRepo(root, token)
+      const action = await syncRepo(root)
       state.lastSync = { at: Date.now(), action, name: root.name }
       await scan()
       return { ok: true, action, path: root.path, name: root.name }
@@ -365,8 +460,7 @@ export function apply(ctx, initialConfig) {
       ...(entry.config || {}),
       mode: next.mode,
       local: next.local,
-      public: next.public,
-      private: next.private,
+      repo: next.repo,
     }
     await editor.edit(entry, () => candidate)
     return candidate
@@ -403,14 +497,196 @@ export function apply(ctx, initialConfig) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'))
   }
 
+  /** What the settings page needs to show and copy: never the private half. */
+  async function publicKeyPayload() {
+    try {
+      const key = await deployKey()
+      return {
+        generated: true,
+        publicKey: key.publicKey,
+        fingerprint: key.fingerprint,
+        path: key.path,
+      }
+    } catch (error) {
+      return {
+        generated: false,
+        publicKey: '',
+        fingerprint: '',
+        error: error && error.message ? error.message : String(error),
+      }
+    }
+  }
+
+  /**
+   * Whether this machine can actually reach the repository.
+   *
+   * The write probe is a dry-run push: it asks the remote to validate the
+   * update and sends no objects, so nothing is written while the answer still
+   * reflects the real permission.
+   */
+  async function runCheck() {
+    const root = activeRoot(settings)
+    const isRepo = Boolean(root && root.mode === 'repo')
+    const result = {
+      repo: isRepo ? root.name : null,
+      checkedAt: Date.now(),
+      git: { installed: false, version: '' },
+      gh: { installed: false, version: '', authed: false, user: '' },
+      key: { generated: false, fingerprint: '' },
+      read: { ok: null, via: null, message: '' },
+      write: { ok: null, via: null, message: '' },
+    }
+
+    const keyPayload = await publicKeyPayload()
+    result.key = { generated: keyPayload.generated, fingerprint: keyPayload.fingerprint }
+
+    // ---- tooling ----
+    const gitVersion = await probe('git', ['--version'])
+    if (gitVersion.ok) {
+      result.git = { installed: true, version: gitVersion.stdout.trim() }
+    }
+    const ghVersion = await probe('gh', ['--version'])
+    if (ghVersion.ok) {
+      const first = ghVersion.stdout.split('\n')[0].trim()
+      result.gh = { installed: true, version: first, authed: false, user: '' }
+      const auth = await probe('gh', ['auth', 'status'])
+      if (auth.ok) {
+        result.gh.authed = true
+        const who = await probe('gh', ['api', 'user', '--jq', '.login'])
+        if (who.ok) result.gh.user = who.stdout.trim()
+      }
+    }
+
+    if (!isRepo) {
+      result.read = { ok: null, via: null, message: '还没有填写 GitHub 仓库地址' }
+      result.write = { ok: null, via: null, message: '' }
+      return result
+    }
+    if (!result.git.installed) {
+      result.read = { ok: false, via: null, message: '没有找到 git，无法读取仓库' }
+      result.write = { ok: false, via: null, message: '没有找到 git' }
+      return result
+    }
+
+    // ---- read: ask the remote for its refs, nothing is downloaded ----
+    const env = await sshEnv()
+    const lsRemote = await probe('git', ['ls-remote', '--heads', root.repo], { env })
+    const gitRead = lsRemote.ok
+    let ghRead = null
+    let ghPush = null
+    if (result.gh.authed) {
+      const seen = await probe('gh', ['api', `repos/${root.name}`, '--jq', '.full_name'])
+      ghRead = seen.ok
+      if (seen.ok) {
+        const perm = await probe('gh', ['api', `repos/${root.name}`, '--jq', '.permissions.push'])
+        if (perm.ok) ghPush = perm.stdout.trim() === 'true'
+      }
+    }
+    if (gitRead) {
+      result.read = { ok: true, via: 'git', message: '可以用 Deploy Key 读取' }
+    } else if (ghRead) {
+      // Two different channels: the plugin syncs over git, so a working gh does
+      // not make the repository readable — it just means the account can see it.
+      result.read = {
+        ok: true,
+        via: 'gh',
+        message: 'gh 已登录且能读，但同步走 git：还要把公钥加到仓库的 Deploy keys',
+      }
+    } else {
+      const detail = String(lsRemote.stderr || lsRemote.stdout || '').trim()
+      const denied = /denied|not allowed|Permission denied|repository not found|Could not read from remote/i.test(detail)
+      result.read = {
+        ok: false,
+        via: null,
+        message: denied
+          ? 'Deploy Key 无法读取该仓库：请把公钥加到仓库的 Deploy keys（私有仓库必须加）'
+          : detail.split('\n')[0] || '读取失败',
+      }
+    }
+
+    // ---- write ----
+    // Without a readable remote there is nothing to push from; report what gh
+    // says instead of attempting a clone that cannot work.
+    if (!gitRead) {
+      if (ghPush === null) {
+        result.write = { ok: null, via: null, message: '读不通，先解决读取问题' }
+      } else {
+        result.write = {
+          ok: ghPush,
+          via: 'gh',
+          message: ghPush
+            ? 'gh 报告有 push 权限；同步仍需要可用的 Deploy Key'
+            : 'gh 报告只有读权限（仓库权限不足或受保护分支）',
+        }
+      }
+      return result
+    }
+
+    const dest = root.path
+    let hasClone = false
+    try {
+      await fs.stat(join(dest, '.git'))
+      hasClone = true
+    } catch {
+      hasClone = false
+    }
+    if (!hasClone) {
+      await fs.mkdir(join(homedir(), '.dsh-knowledge-is-power', 'repos'), { recursive: true })
+      const clone = await probe('git', ['clone', '--depth', '1', root.repo, dest], { env })
+      if (!clone.ok) {
+        result.write = {
+          ok: result.read.ok === true ? false : null,
+          via: null,
+          message: '先克隆才能测试写权限，克隆失败',
+        }
+        return result
+      }
+    }
+
+    const branchProbe = await probe('git', ['-C', dest, 'rev-parse', '--abbrev-ref', 'HEAD'], { env })
+    const branch = branchProbe.ok && branchProbe.stdout.trim() ? branchProbe.stdout.trim() : 'HEAD'
+    const dryRun = await probe(
+      'git',
+      ['-C', dest, 'push', '--dry-run', 'origin', `HEAD:refs/heads/${branch}`],
+      { env },
+    )
+    if (dryRun.ok) {
+      result.write = { ok: true, via: 'git', message: '可以写入（已用 dry-run 验证，未真正推送）' }
+    } else if (ghPush === true) {
+      result.write = {
+        ok: true,
+        via: 'gh',
+        message: 'gh 报告有 push 权限；Deploy Key 本身没有写权限（需勾选 Allow write access）',
+      }
+    } else {
+      const detail = String(dryRun.stderr || dryRun.stdout || '').trim()
+      const readOnly = /read-only|not authorized to push|hook declined|protected branch/i.test(detail)
+      result.write = {
+        ok: false,
+        via: 'git',
+        message: readOnly
+          ? '这个 Deploy Key 没有写权限：需要在仓库 Deploy keys 里勾选 Allow write access（受保护分支另说）'
+          : detail.split('\n').slice(-2).join(' ').trim() || '写入测试失败',
+      }
+    }
+    return result
+  }
+
+  async function handleCheck(res) {
+    try {
+      json(res, 200, await runCheck())
+    } catch (error) {
+      json(res, 500, { error: error && error.message ? error.message : String(error) })
+    }
+  }
+
   async function configPayload() {
     const root = activeRoot(settings)
     return {
       mode: settings.mode,
       local: settings.local,
-      public: settings.public,
-      private: settings.private,
-      token: await tokenInfo(),
+      repo: settings.repo,
+      key: await publicKeyPayload(),
       active: root
         ? { mode: root.mode, name: root.name, path: root.path, repo: root.repo || null }
         : null,
@@ -541,6 +817,25 @@ export function apply(ctx, initialConfig) {
     })
   }
 
+  /** Why the active source cannot produce documents yet, if it cannot. */
+  async function describeIncomplete(next) {
+    if (next.mode === 'local') {
+      const path = next.local.path.trim()
+      if (!path) return '请选择本地目录'
+      try {
+        const stat = await fs.stat(resolve(path))
+        if (!stat.isDirectory()) return '该路径不是目录'
+      } catch {
+        return '目录不存在：' + path
+      }
+      return null
+    }
+    const url = (next.repo.url || '').trim()
+    if (!url) return '请填写仓库地址'
+    if (!parseGitHubUrl(url)) return '只支持 GitHub 仓库地址，例如 https://github.com/owner/repo'
+    return null
+  }
+
   async function handleSaveConfig(req, res) {
     let body
     try {
@@ -553,32 +848,13 @@ export function apply(ctx, initialConfig) {
     const next = readSettings({
       mode,
       local: body.local !== undefined ? body.local : settings.local,
-      public: body.public !== undefined ? body.public : settings.public,
-      private: body.private !== undefined ? body.private : settings.private,
+      repo: body.repo !== undefined ? body.repo : settings.repo,
     })
 
-    // Validate the newly active mode before saving it.
-    if (next.mode === 'local') {
-      if (!next.local.path.trim()) return json(res, 400, { error: '请填写本地目录路径' })
-      try {
-        const stat = await fs.stat(resolve(next.local.path))
-        if (!stat.isDirectory()) return json(res, 400, { error: '该路径不是目录' })
-      } catch {
-        return json(res, 400, { error: '目录不存在：' + next.local.path })
-      }
-    } else {
-      const url = next[next.mode].url
-      if (!url.trim()) return json(res, 400, { error: '请填写仓库地址' })
-      if (!parseGitHubUrl(url)) {
-        return json(res, 400, { error: '只支持 GitHub 仓库地址，例如 https://github.com/owner/repo' })
-      }
-    }
-
-    // A private repository cannot sync without a token, so refuse the switch
-    // instead of saving a mode that would never produce documents.
-    if (next.mode === 'private' && !(await readToken())) {
-      return json(res, 400, { error: '私有仓库需要先填写 GitHub Token' })
-    }
+    // Settings are saved whatever they currently say: a half-filled source is a
+    // normal state while the user is editing, and refusing the write would make
+    // the page fight its own controls. The source is validated when it is read.
+    const notice = await describeIncomplete(next)
 
     try {
       await persist(next)
@@ -588,7 +864,7 @@ export function apply(ctx, initialConfig) {
     applySettings(next)
 
     let sync = null
-    if (next.mode !== 'local') {
+    if (next.mode !== 'local' && !notice) {
       try {
         sync = await syncActive({ force: true })
       } catch (error) {
@@ -596,39 +872,7 @@ export function apply(ctx, initialConfig) {
       }
     }
 
-    json(res, 200, { ok: true, sync, ...(await configPayload()) })
-  }
-
-  async function handleToken(req, res) {
-    if (!credentials) return json(res, 500, { error: '这个 profile 没有凭据服务' })
-
-    let body
-    try {
-      body = await readBody(req)
-    } catch (error) {
-      return json(res, 400, { error: error.message })
-    }
-
-    const token = String(body.token || '').trim()
-    if (!token) return json(res, 400, { error: 'Token 不能为空' })
-    if (/\s/.test(token)) return json(res, 400, { error: 'Token 里不能有空白字符' })
-
-    try {
-      await credentials.modifyRecord(TOKEN_KEY, async () => ({ kind: 'api-key', key: token }))
-      json(res, 200, { ok: true, token: await tokenInfo() })
-    } catch (error) {
-      json(res, 500, { error: error && error.message ? error.message : String(error) })
-    }
-  }
-
-  async function handleDeleteToken(res) {
-    if (!credentials) return json(res, 500, { error: '这个 profile 没有凭据服务' })
-    try {
-      await credentials.deleteRecord(TOKEN_KEY)
-      json(res, 200, { ok: true, token: await tokenInfo() })
-    } catch (error) {
-      json(res, 500, { error: error && error.message ? error.message : String(error) })
-    }
+    json(res, 200, { ok: true, sync, notice, ...(await configPayload()) })
   }
 
   async function handleSync(res) {
@@ -656,6 +900,13 @@ export function apply(ctx, initialConfig) {
             if (sub === '/tree' || sub === '/tree/') return await handleTree(res, url)
             if (sub === '/file' || sub === '/file/') return await handleFile(res, url)
             if (sub === '/config' || sub === '/config/') return json(res, 200, await configPayload())
+            if (sub === '/key' || sub === '/key/') {
+              // The page may copy the public half; the private half stays on disk.
+              if (req.headers[WRITE_HEADER] !== '1') {
+                return json(res, 403, { error: '缺少访问标记' })
+              }
+              return json(res, 200, await publicKeyPayload())
+            }
             if (sub === '/browse' || sub === '/browse/') {
               // Enumerating the filesystem is only for the same-origin page, which
               // can set this header; a cross-origin page would need a preflight.
@@ -673,12 +924,9 @@ export function apply(ctx, initialConfig) {
             if (req.headers[WRITE_HEADER] !== '1') {
               return json(res, 403, { error: '缺少写入标记' })
             }
-            if (method === 'DELETE' && (sub === '/token' || sub === '/token/')) {
-              return await handleDeleteToken(res)
-            }
             if (method === 'POST') {
               if (sub === '/config' || sub === '/config/') return await handleSaveConfig(req, res)
-              if (sub === '/token' || sub === '/token/') return await handleToken(req, res)
+              if (sub === '/check' || sub === '/check/') return await handleCheck(res)
               if (sub === '/sync' || sub === '/sync/') return await handleSync(res)
             }
             return json(res, 404, { error: '未知路由', sub })

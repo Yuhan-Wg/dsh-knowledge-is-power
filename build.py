@@ -83,14 +83,20 @@ def build_renderer():
 
     return (
         "\t\t/* ===== 由 build.py 从 vendor/tutorial-template 内联生成，请勿手改 ===== */\n"
-        "\t\tconst PiMD = (function () {\n"
+        "\t\tconst PiMD = (function (inlineImpl) {\n"
         + body
         + "\n\n"
         + helpers
+        # The preview mode renders inline markdown itself; HTML mode reuses it so
+        # both read the same syntax (autolinks, strikethrough, escapes, safe HTML).
+        # Guarded: the renderer is also evaluated standalone in tests, where the
+        # module-level implementation does not exist and the built-in one is used.
+        + "\n\n\t\t\tif (typeof inlineImpl === \"function\") inline = inlineImpl;"
         + "\n\n\t\t\treturn { render: render, esc: esc, inline: inline, highlight: highlight,"
         " normalizeLang: normalizeLang, initCopy: initCopy };\n"
-        "\t\t})();\n"
+        "\t\t})(typeof mdInline === \"function\" ? mdInline : null);\n"
     )
+
 
 
 def build_css():
