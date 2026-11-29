@@ -102,15 +102,24 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 | [docs/TAGS.md](docs/TAGS.md) | **自定义标签完整语法参考**（每个标签的模板、属性、真实用例） |
 | [docs/DETAIL.md](docs/DETAIL.md) | 插件功能细节与实现说明 |
 | [docs/RELEASE.md](docs/RELEASE.md) | **发版流程**：改索引、两次提交、常见坑 |
-| [.agents/skills/](.agents/skills/) | 写作 Skill：怎样写出符合本插件渲染要求的 Markdown，装进 DSH 后可直接让 Agent 按规范产出 |
+| [.agents/skills/](.agents/skills/) | 两个写作 Skill：`writing-technical-docs`（通用技术写作）与 `doc-vault-markdown`（本插件渲染规范与仓库更新流程） |
 
 ## 装上写作 Skill
 
-仓库里的 `.agents/skills/doc-vault-markdown/` 是一个 DSH Skill，装好后 Agent 就能按本插件的规范产出文档。它放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录。**在本仓库里开会话时自动就能看到**，不需要任何复制。
+`.agents/skills/` 下有两个 DSH Skill：
 
-要在别的项目里用，把目录复制到那个项目的技能根：
+| Skill | 管什么 |
+|---|---|
+| `writing-technical-docs` | 通用技术写作：体裁判定、组织章节、来源与文体自检。不绑定任何仓库格式。 |
+| `doc-vault-markdown` | 本插件的渲染规范、组件语法，以及已发布仓库的分支 + PR 更新流程。 |
+
+它们放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录，
+**在本仓库里开会话时自动就能看到**，不需要复制。
+
+要在别的项目里用，把需要的目录复制到那个项目的技能根：
 
 ```bash
+cp -R .agents/skills/writing-technical-docs <你的项目>/.agents/skills/
 cp -R .agents/skills/doc-vault-markdown <你的项目>/.agents/skills/
 # 或者放到全局：~/.dsh/skills/
 ```

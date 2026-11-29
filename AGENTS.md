@@ -31,3 +31,12 @@
 ## 发版
 
 见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+## Skills
+
+`.agents/skills/` 是随包发布的 DSH Skill，改它们等于改产品：
+
+- `writing-technical-docs`：通用技术写作方法（体裁、流程、自检），不绑定本仓库格式。
+- `doc-vault-markdown`：本插件的渲染规范、组件语法，以及已发布仓库的分支 + PR 更新流程。
+
+改完同步 README 的「装上写作 Skill」，并确认 `package.json` 的 `files` 仍包含 `.agents`。
