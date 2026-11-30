@@ -118,6 +118,10 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 它们放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录，
 **在本仓库里开会话时自动就能看到**，不需要复制。
 
+文档站自己开会话时不会把这些内容抄进提示词：消息里只写「先读
+[`.agents/AGENTS.md`](.agents/AGENTS.md)」，由它指引会话去读这两个 Skill、
+再读文档库自己的 `AGENTS.md`。改技能或改这份说明，下一次发起的工作就生效。
+
 要在别的项目里用，把需要的目录复制到那个项目的技能根：
 
 ```bash
