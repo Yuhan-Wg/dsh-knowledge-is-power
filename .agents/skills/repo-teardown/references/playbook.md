@@ -37,20 +37,12 @@
 **共享克隆是危险区。** 同一台机器上另一个会话执行 `git reset --hard` / `git pull`
 时，你的未提交改动会当场消失——实测被冲掉过一次文件、一次提交。
 
-规矩：
+规矩：**动手前先 `git status` 确认分支**；发布到远端的改动一律走独立 worktree 或独立
+clone；提交前用 `git diff --stat <base> HEAD` 确认这次 PR 只含本次改动；收尾把共享克隆
+还原到默认分支、删掉临时分支与 worktree。
 
-1. **动手前先 `git status` 确认分支**；发现自己在 `main` 上就立刻开分支；
-2. **发布到远端的改动一律走独立 worktree 或独立 clone**，不要在共享克隆上提交；
-3. 提交前用 `git diff --stat <base> HEAD` 确认**这次 PR 只含本次改动**；
-4. 收尾把共享克隆还原到默认分支、删掉临时分支与 worktree。
-
-```bash
-# 独立 worktree 做发布
-git worktree add /tmp/kb-<topic> -b docs/<topic>-<date> origin/main
-cd /tmp/kb-<topic> && git cherry-pick <被冲掉的 commit>   # 或从别处恢复文件
-# ... 校验、提交、推送、PR、合并 ...
-cd - && git worktree remove /tmp/kb-<topic> --force
-```
+**完整流程与并发规则见 `doc-vault-markdown/references/git-workflow.md`**（那里有 worktree
+的现成命令、PR 步骤、多会话并发规则与自检清单），本页只提醒「别在共享克隆里写」。
 
 ## 4 入库流程（以文档库 AGENTS 为准）
 
@@ -60,8 +52,8 @@ cd - && git worktree remove /tmp/kb-<topic> --force
 ## 5 发布前必须过的三关
 
 1. **证据关**：每条结论可核对；三色标注分得开；数字对过账。
-2. **渲染关**：按 `reading-experience.md` 的第 11 节逐 section/block 渲染，确认没有
-   原始标签漏进正文、组件都在。
+2. **渲染关**：按 `doc-vault-markdown/references/component-playbook.md` 末节逐
+   section/block 渲染，确认没有原始标签漏进正文、组件都在。
 3. **校验关**：文档库要求的索引与校验脚本全过。
 
 ## 6 容易被忽略的写作细节

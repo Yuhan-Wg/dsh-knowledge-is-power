@@ -97,3 +97,4 @@ whenToUse: >-
 
 - `references/genres.md` —— 六类文体的读者、语气、常见形状、语言标志、失败模式
 - `references/craft.md` —— 通用文体规则与反例改写
+- `references/evidence.md` —— 证据纪律：来源分级、交叉验证、时效、数字口径（与任务无关，任何要写「我凭什么这么说」的文章都用它）

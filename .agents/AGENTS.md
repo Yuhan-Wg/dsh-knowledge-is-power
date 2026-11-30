@@ -15,8 +15,11 @@
 | `.agents/skills/writing-technical-docs/SKILL.md` | 写、改、审技术文档时 | 通用技术写作：体裁判定、组织章节、来源与文体自检 |
 | `.agents/skills/doc-vault-markdown/SKILL.md` | 写会被文档站渲染的 Markdown 时 | 渲染规范：`#` / `##` 导航层级、frontmatter、自定义组件标签，以及已发布仓库的分支 + PR 流程 |
 | `.agents/skills/repo-teardown/SKILL.md` | **只在拆解开源项目时**：用户点名某个 GitHub 仓库要「拆解 / 解析 / 深挖 / 写一篇分析」，或要把一个 repo 整理成一篇 case-study | 事实底座取证、第一性原理考古、架构分章拆解、二次开发路线，以及用组件组织阅读体验 |
+| `.agents/skills/research-report/SKILL.md` | **只在调研主题时**：用户给出一个主题或问题要「调研 / 研究 / 综述 / 搞清楚现状」，产出应当是一篇带出处、带判断的长文 | 立检索问题、采集与筛选、交叉验证、报告体裁成文 |
 
-写文档的任务按「写作 → 渲染 → 文档库自己的约定」的顺序读；拆解类任务在此基础上按需加读 `repo-teardown`。其余任务不要读它——它会让每次会话都多背一份与当前任务无关的流程。
+写文档的任务按「写作 → 渲染 → 文档库自己的约定」的顺序读；拆解类任务在此基础上按需加读
+`repo-teardown`，调研类任务加读 `research-report`。其余任务不要读它们——它们会让每次
+会话都多背一份与当前任务无关的流程。
 
 ## 2. 再加载文档库自己的 AGENTS.md
 

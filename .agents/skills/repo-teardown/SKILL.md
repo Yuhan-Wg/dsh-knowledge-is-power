@@ -56,7 +56,8 @@ whenToUse: >
 ## 1 事实底座：15 分钟不读代码
 
 目的是建立约束，避免被作者的叙事带跑。命令清单、项目画像卡模板、风险信号见
-`references/evidence.md`。
+`references/codebase-evidence.md`；证据分级与交叉验证见
+`writing-technical-docs/references/evidence.md`。
 
 要拿到手的东西：
 
@@ -128,7 +129,8 @@ whenToUse: >
 由此得到**拆解类文章特有的三层导航**：左栏（我在哪一章）→ `meta` 的「源码：」段
 （这章对应哪些文件）→ `figure` 节点（这些文件在系统里什么位置）。
 
-组件映射表、每种组件的写法与六个易错点见 `references/reading-experience.md`。
+组件映射表、每种组件的写法、六个易错点与渲染自检脚本，见
+`doc-vault-markdown/references/component-playbook.md`。
 
 ## 执行步骤
 
@@ -139,7 +141,8 @@ whenToUse: >
    参数公式、版本号）；两条来源冲突时以可复现的核对为准。
 3. **组装**：按第 3 节的章节表写；每章开头标 `meta` 源码路径。
 4. **渲染自检**：把文档按 `#` / `##` 切成 section 与 block，**逐块**渲染，确认没有
-   原始标签语法漏到正文里、组件都出现了（见 `references/reading-experience.md` 末节）。
+   原始标签语法漏到正文里、组件都出现了（见
+   `doc-vault-markdown/references/component-playbook.md` 末节）。
 5. **入库**：按文档库自己的 `AGENTS.md` 走（目录、frontmatter、归档、校验脚本、
    提交方式）——那份文件优先于本 Skill。
 
@@ -157,8 +160,10 @@ whenToUse: >
 
 ## 参考资料
 
-- `references/evidence.md` —— 取证命令、项目画像卡、证据分级与交叉验证规则；
+- `references/codebase-evidence.md` —— 代码库取证的命令、项目画像卡、代码特有的静默降级；
 - `references/architecture.md` —— 架构分章、核心抽象挑选、端到端 trace 模板、六个抓手；
-- `references/reading-experience.md` —— Doc Vault 组件映射、写法、易错点与渲染自检脚本；
-- `references/playbook.md` —— 实战踩过的坑与协作流程（并行取证、克隆隔离、静默降级识别）；
-- `templates/case-study.md` —— 完整骨架模板。
+- `references/playbook.md` —— 实战踩过的坑与协作流程（并行取证、克隆隔离、来源冲突处理）；
+- `templates/case-study.md` —— 完整骨架模板；
+- 上游：`writing-technical-docs`（怎么写）、`writing-technical-docs/references/evidence.md`
+  （证据分级与交叉验证）、`doc-vault-markdown`（怎么渲染与提交）、
+  `doc-vault-markdown/references/component-playbook.md`（组件在长文里的组合套路）。

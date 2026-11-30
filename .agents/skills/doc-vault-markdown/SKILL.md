@@ -25,6 +25,7 @@ whenToUse: >-
 | 新写一章 | `templates/chapter.md` 整段复制，改内容 |
 | 写首页 / 教程入口 | `templates/homepage.md` |
 | 要用某个组件，忘了语法 | `references/tags.md`，按标签名查 |
+| 写长文（调研 / 拆解 / 教程），想知道组件怎么搭配 | `references/component-playbook.md` |
 | 写完了但渲染不对 | `references/troubleshooting.md`，按症状查 |
 | 要更新已发布仓库 / 多个会话并发写 | `references/git-workflow.md` |
 

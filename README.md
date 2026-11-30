@@ -106,24 +106,25 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 | [docs/TAGS.md](docs/TAGS.md) | **自定义标签完整语法参考**（每个标签的模板、属性、真实用例） |
 | [docs/DETAIL.md](docs/DETAIL.md) | 插件功能细节与实现说明 |
 | [docs/RELEASE.md](docs/RELEASE.md) | **发版流程**：改索引、两次提交、常见坑 |
-| [.agents/skills/](.agents/skills/) | 三个写作 Skill：`writing-technical-docs`（通用技术写作）、`doc-vault-markdown`（本插件渲染规范与仓库更新流程）、`repo-teardown`（拆解开源项目并写成解析文章） |
+| [.agents/skills/](.agents/skills/) | 四个写作 Skill：`writing-technical-docs`（通用技术写作）、`doc-vault-markdown`（本插件渲染规范与仓库更新流程）、`repo-teardown`（拆解开源项目）、`research-report`（调研主题写成报告） |
 
 ## 装上写作 Skill
 
-`.agents/skills/` 下有三个 DSH Skill：
+`.agents/skills/` 下有四个 DSH Skill：
 
 | Skill | 管什么 |
 |---|---|
 | `writing-technical-docs` | 通用技术写作：体裁判定、组织章节、来源与文体自检。不绑定任何仓库格式。 |
 | `doc-vault-markdown` | 本插件的渲染规范、组件语法，以及已发布仓库的分支 + PR 更新流程。 |
 | `repo-teardown` | 拆解一个 GitHub 仓库并写成一篇解析文章：取证 → 第一性原理 → 架构分章 → 二次开发路线 → 用组件组织阅读体验。**按需加载**：只在用户要「拆解 / 解析某个 repo」时才读。 |
+| `research-report` | 调研一个主题并写成一篇带出处、带判断的报告：立检索问题 → 采集筛选 → 交叉验证 → 报告体裁成文。**按需加载**：只在用户要「调研 / 研究某个主题」时才读。 |
 
 它们放在仓库的 `.agents/skills/` 下 —— 这是 DSH 会扫描的项目技能目录，
 **在本仓库里开会话时自动就能看到**，不需要复制。
 
 文档站自己开会话时不会把这些内容抄进提示词：消息里只写「先读
 [`.agents/AGENTS.md`](.agents/AGENTS.md)」，由它指引会话去读前两个 Skill、
-再读文档库自己的 `AGENTS.md`；第三个按任务需要再加载。改技能或改这份说明，下一次发起的工作就生效。
+再读文档库自己的 `AGENTS.md`；后两个按任务需要再加载。改技能或改这份说明，下一次发起的工作就生效。
 
 要在别的项目里用，把需要的目录复制到那个项目的技能根：
 
@@ -131,6 +132,7 @@ dsh plugin --profile desktop add ./dsh-doc-vault
 cp -R .agents/skills/writing-technical-docs <你的项目>/.agents/skills/
 cp -R .agents/skills/doc-vault-markdown <你的项目>/.agents/skills/
 cp -R .agents/skills/repo-teardown <你的项目>/.agents/skills/
+cp -R .agents/skills/research-report <你的项目>/.agents/skills/
 # 或者放到全局：~/.dsh/skills/
 ```
 
