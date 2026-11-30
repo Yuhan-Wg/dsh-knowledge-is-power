@@ -774,7 +774,13 @@ window.__ModuleLoader__.load({
 			if (opts.signal) init.signal = opts.signal;
 			const res = await fetch(API + path, init);
 			const body = await res.json().catch(() => ({}));
-			if (!res.ok) throw new Error(body.error || "HTTP " + res.status);
+			if (!res.ok) {
+				const failure = new Error(body.error || "HTTP " + res.status);
+				// The Host still created the Session: keep it reachable from the error.
+				if (body.sessionId) failure.sessionId = body.sessionId;
+				if (body.jobId) failure.jobId = body.jobId;
+				throw failure;
+			}
 			return body;
 		}
 
@@ -2038,6 +2044,22 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+		/** Jump from a dialog to the Session that produced the work. */
+		function SessionLink(props) {
+			const { sessionId, t, openSession } = props;
+			if (!sessionId || !openSession) return null;
+			return h(
+				"button",
+				{
+					type: "button",
+					className: "kb-session-link",
+					title: t("workSessionLink"),
+					onClick: () => openSession(sessionId),
+				},
+				"\u2726 " + t("workSessionLink")
+			);
+		}
+
 		function ExplainDialog(props) {
 			const { text, section, docTitle, context, t, onClose, assistant, assistantLabel } = props;
 			const [answer, setAnswer] = useState("");
@@ -2324,8 +2346,10 @@ window.__ModuleLoader__.load({
 				assistantLabel,
 				selection,
 				initialInstruction,
+				openSession,
 			} = props;
 			const [instruction, setInstruction] = useState(initialInstruction || "");
+			const [sessionId, setSessionId] = useState("");
 			const [phase, setPhase] = useState("input");
 			const [proposal, setProposal] = useState(null);
 			const [result, setResult] = useState(null);
@@ -2367,10 +2391,12 @@ window.__ModuleLoader__.load({
 						},
 					});
 					if (!aliveRef.current) return;
+					setSessionId(body.sessionId || "");
 					setProposal(body);
 					setPhase("preview");
 				} catch (e) {
 					if (!controller.signal.aborted && aliveRef.current) {
+						if (e && e.sessionId) setSessionId(e.sessionId);
 						setError(e && e.message ? e.message : String(e));
 						setPhase("error");
 					}
@@ -2584,6 +2610,7 @@ window.__ModuleLoader__.load({
 			);
 
 			const footer = [];
+			if (sessionId) footer.push(h(SessionLink, { key: "session", sessionId, t, openSession }));
 			if (phase === "input" || phase === "error") {
 				footer.push(
 					h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: requestClose }, t("cancel")),
@@ -2942,8 +2969,21 @@ window.__ModuleLoader__.load({
 			});
 		}
 
+		/** Relative time for the work list; anything older than a day shows a date. */
+		function workTimeLabel(value, t) {
+			const at = Number(value) || 0;
+			if (!at) return "";
+			const diff = Date.now() - at;
+			if (diff < 60000) return t("workJustNow");
+			if (diff < 3600000) return Math.round(diff / 60000) + t("workMinutesAgo");
+			if (diff < 86400000) return Math.round(diff / 3600000) + t("workHoursAgo");
+			const date = new Date(at);
+			return date.getMonth() + 1 + "/" + date.getDate();
+		}
+
 		function KnowledgePage(props) {
 			const t = props && props.t ? props.t : (key) => key;
+			const openSession = props && props.openSession;
 
 			const [tree, setTree] = useState(null);
 			const [cssOk, setCssOk] = useState(true);
@@ -2964,6 +3004,12 @@ window.__ModuleLoader__.load({
 			const [newDocOpen, setNewDocOpen] = useState(false);
 			const [assistant, setAssistant] = useState(() => readStoredAssistant());
 			const [modelCatalog, setModelCatalog] = useState(null);
+			// The work drawer: one row per document-site job, each backed by its
+			// own Session, so leaving the page never loses the conversation.
+			const [workOpen, setWorkOpen] = useState(false);
+			const [workJobs, setWorkJobs] = useState(null);
+			const [workBusy, setWorkBusy] = useState(false);
+			const [workError, setWorkError] = useState("");
 
 			const viewRef = useRef(null);
 			const menuRef = useRef(null);
@@ -2991,6 +3037,27 @@ window.__ModuleLoader__.load({
 					setError(e && e.message ? e.message : String(e));
 				}
 			}, []);
+
+			/** The drawer's list; also polled while it is open so a running job settles. */
+			const loadWork = useCallback(async () => {
+				setWorkBusy(true);
+				try {
+					const out = await api("/jobs");
+					setWorkJobs(Array.isArray(out.jobs) ? out.jobs : []);
+					setWorkError("");
+				} catch (e) {
+					setWorkError(e && e.message ? e.message : String(e));
+				} finally {
+					setWorkBusy(false);
+				}
+			}, []);
+
+			useEffect(() => {
+				if (!workOpen) return undefined;
+				void loadWork();
+				const timer = window.setInterval(() => void loadWork(), 5000);
+				return () => window.clearInterval(timer);
+			}, [workOpen, loadWork]);
 
 			// The settings page saves through the same module; adopt its result
 			// immediately instead of waiting for a remount.
@@ -3838,6 +3905,19 @@ window.__ModuleLoader__.load({
 								pair[1]
 							)
 						)
+					),
+					h(
+						"button",
+						{
+							type: "button",
+							className: "kb-btn kb-work-btn" + (workOpen ? " kb-work-on" : ""),
+							title: t("workTitle"),
+							"aria-label": t("workTitle"),
+							"aria-expanded": workOpen ? "true" : undefined,
+							onClick: () => setWorkOpen(!workOpen),
+						},
+						h("span", { className: "kb-work-glyph" }, "\u{1F5C2}"),
+						t("workButton")
 					)
 				),
 				h(
@@ -4043,6 +4123,105 @@ window.__ModuleLoader__.load({
 						  )
 					)
 				),
+				workOpen
+					? h(
+							"div",
+							{
+								className: "kb-work-scrim",
+								onMouseDown: (event) => {
+									if (event.target === event.currentTarget) setWorkOpen(false);
+								},
+							},
+							h(
+								"aside",
+								{ className: "kb-work", role: "dialog", "aria-label": t("workTitle") },
+								h(
+									"div",
+									{ className: "kb-work-head" },
+									h("span", { className: "kb-work-glyph-sm" }, "\u{1F5C2}"),
+									h("span", { className: "kb-work-title" }, t("workTitle")),
+									h("span", { className: "kb-grow" }),
+									h(
+										"button",
+										{
+											type: "button",
+											className: "kb-icon-btn",
+											title: t("workRefresh"),
+											"aria-label": t("workRefresh"),
+											disabled: workBusy,
+											onClick: () => void loadWork(),
+										},
+										h("span", { className: workBusy ? "kb-spin-glyph" : "" }, "⟳")
+									),
+									h(
+										"button",
+										{
+											type: "button",
+											className: "kb-icon-btn",
+											title: t("close"),
+											"aria-label": t("close"),
+											onClick: () => setWorkOpen(false),
+										},
+										"✕"
+									)
+								),
+								h("div", { className: "kb-work-hint" }, t("workHint")),
+								workError ? h("div", { className: "kb-work-error" }, t("workLoadFailed") + workError) : null,
+								h(
+									"div",
+									{ className: "kb-work-list" },
+									workJobs === null && !workError
+										? h("div", { className: "kb-work-empty" }, t("workLoading"))
+										: workJobs.length
+										? workJobs.map((job) =>
+												h(
+													"button",
+													{
+														key: job.id,
+														type: "button",
+														className: "kb-work-row",
+														title: job.error || t("workSessionLink"),
+														onClick: () => {
+															setWorkOpen(false);
+															if (openSession) openSession(job.sessionId);
+														},
+													},
+													h(
+														"span",
+														{ className: "kb-work-row-head" },
+														h(
+															"span",
+															{ className: "kb-work-kind", "data-kind": job.kind },
+															job.kind === "create" ? t("workNewDoc") : t("workRevise")
+														),
+														h(
+															"span",
+															{ className: "kb-work-status", "data-status": job.status },
+															job.status === "running"
+																? t("workRunning")
+																: job.status === "done"
+																? t("workDone")
+																: t("workFailed")
+														)
+													),
+													h(
+														"span",
+														{ className: "kb-work-name" },
+														job.title || job.path || job.id
+													),
+													h(
+														"span",
+														{ className: "kb-work-meta" },
+														job.path ? h("span", { className: "kb-work-path" }, job.path) : null,
+														h("span", { className: "kb-work-when" }, workTimeLabel(job.updatedAt || job.createdAt, t))
+													)
+												)
+										)
+										: h("div", { className: "kb-work-empty" }, t("workEmpty"))
+								)
+							)
+					  )
+					: null,
 				ctxMenu
 					? h(
 							"div",
@@ -4143,6 +4322,7 @@ window.__ModuleLoader__.load({
 							assistantLabel,
 							selection: reviseSeed.selection,
 							initialInstruction: reviseSeed.instruction,
+							openSession,
 							onAssistantChange: chooseAssistant,
 							onClose: () => setReviseOpen(false),
 							onCommitted: handleCommitted,
@@ -4370,6 +4550,22 @@ window.__ModuleLoader__.load({
 				newDocHint: "AI 会生成文件名和标题；会读取插件 Skill 和文档库 README。",
 				modelOptional: "模型（可选）",
 				followCurrentModel: "跟随当前模型（默认）",
+				workButton: "工作",
+				workTitle: "文档站工作",
+				workHint: "新建和修订都在独立的会话里执行；点一条跳到对应会话。",
+				workEmpty: "还没有工作记录。新建或修订文档后，这里会列出对应的会话。",
+				workLoading: "读取中…",
+				workLoadFailed: "读取失败：",
+				workRunning: "进行中",
+				workDone: "已完成",
+				workFailed: "失败",
+				workNewDoc: "新建",
+				workRevise: "修订",
+				workRefresh: "刷新",
+				workSessionLink: "在会话中查看",
+				workJustNow: "刚刚",
+				workMinutesAgo: " 分钟前",
+				workHoursAgo: " 小时前",
 			},
 			en: {
 				panel: "Doc Vault",
@@ -4574,6 +4770,22 @@ window.__ModuleLoader__.load({
 				newDocHint: "AI picks the filename and title, and reads the plugin Skill and the document root README.",
 				modelOptional: "Model (optional)",
 				followCurrentModel: "Follow the current model (default)",
+				workButton: "Work",
+				workTitle: "Doc site work",
+				workHint: "Every new document and revision runs in its own Session; pick one to open it.",
+				workEmpty: "No work yet. Creating or revising a document lists its Session here.",
+				workLoading: "Loading…",
+				workLoadFailed: "Could not read the list: ",
+				workRunning: "Running",
+				workDone: "Done",
+				workFailed: "Failed",
+				workNewDoc: "New",
+				workRevise: "Revise",
+				workRefresh: "Refresh",
+				workSessionLink: "Open in its Session",
+				workJustNow: "just now",
+				workMinutesAgo: " min ago",
+				workHoursAgo: " h ago",
 			},
 		};
 
@@ -4597,6 +4809,8 @@ window.__ModuleLoader__.load({
 							inject: () => ({
 								t,
 								pickDirectory: () => ctx.uiWorkspace.pickDirectory(),
+								// A work row is a Session: selecting it shows that conversation.
+								openSession: (sessionId) => ctx.uiWorkspace.openSession(sessionId),
 							}),
 						},
 						KnowledgePage

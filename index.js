@@ -26,6 +26,7 @@
  *   GET  /browse?path=    directory listing for the picker
  *   GET  /key             the Deploy Key public half + fingerprint
  *   POST /check           git/API availability and read/write/PR reachability
+ *   GET  /jobs            the document-site work list (one Session per job)
  */
 
 import { execFile } from 'node:child_process'
@@ -64,6 +65,12 @@ const TOKEN_PATH = join(DATA_DIR, 'token')
 // The last connectivity result, kept so reopening the settings page does not
 // report "not tested" when the repository, token and key are unchanged.
 const LAST_CHECK_PATH = join(DATA_DIR, 'last-check.json')
+// Every new document or revision runs in its own Session; this list is what
+// the panel's work drawer reads, so the work survives leaving the page.
+const JOBS_PATH = join(DATA_DIR, 'work.json')
+const MAX_JOBS = 200
+const JOB_TIMEOUT_MS = 15 * 60 * 1000
+const JOB_POLL_MS = 400
 const AUTH_MODES = ['token', 'deploy-key', 'none']
 const DEFAULT_AUTH = 'token'
 const API_BASE = 'https://api.github.com'
@@ -170,6 +177,20 @@ function stampUpdated(text) {
     ? block.body.replace(/^updated:\s*.*$/m, `updated: ${todayIso()}`)
     : block.body
   return `---\n${body}\n---\n` + text.slice(block.end)
+}
+
+/** A short human label for one document: frontmatter title, first heading, then the filename. */
+function documentLabel(text, fallback) {
+  const value = String(text || '')
+  const block = frontmatterBlock(value)
+  if (block) {
+    const hit = /^title:\s*(.+)$/m.exec(block.body)
+    const title = hit ? hit[1].trim().replace(/^["']|["']$/g, '') : ''
+    if (title) return title.slice(0, 80)
+  }
+  const head = /^#\s+(.+)$/m.exec(value)
+  if (head) return head[1].trim().slice(0, 80) || fallback
+  return fallback
 }
 
 function lineStats(diff) {
@@ -770,6 +791,212 @@ export function apply(ctx, initialConfig) {
   /** Drafts waiting for the user to confirm; never written until then. */
   const proposals = new Map()
 
+  /* ------------------------------------------------- doc-site work sessions */
+
+  /**
+   * Every new document and every revision runs as one turn of its own Session,
+   * so the work is listed in the left sidebar and survives leaving the page.
+   * This is the drawer's list, newest first.
+   */
+  const JOBS = []
+  let jobsLoaded = false
+  /** Serialized writer: a burst of updates must not interleave in one file. */
+  let jobsWrite = Promise.resolve()
+
+  function isJobRecord(value) {
+    return Boolean(value && typeof value.id === 'string' && typeof value.sessionId === 'string')
+  }
+
+  /** Read the durable list once; a job still marked running did not survive a restart. */
+  async function loadJobs() {
+    if (jobsLoaded) return JOBS
+    jobsLoaded = true
+    try {
+      const list = JSON.parse(await fs.readFile(JOBS_PATH, 'utf8'))
+      if (Array.isArray(list)) {
+        for (const job of list) if (isJobRecord(job)) JOBS.push(job)
+        if (JOBS.length > MAX_JOBS) JOBS.length = MAX_JOBS
+      }
+    } catch {
+      /* first run, or a list that is not JSON */
+    }
+    let orphaned = false
+    for (const job of JOBS) {
+      if (job.status !== 'running') continue
+      job.status = 'failed'
+      job.error = '文档站重启，这次工作没有完成'
+      job.updatedAt = Date.now()
+      orphaned = true
+    }
+    if (orphaned) void persistJobs()
+    return JOBS
+  }
+
+  function persistJobs() {
+    jobsWrite = jobsWrite.then(async () => {
+      try {
+        await fs.mkdir(DATA_DIR, { recursive: true, mode: 0o700 })
+        const tmp = JOBS_PATH + '.tmp'
+        await fs.writeFile(tmp, JSON.stringify(JOBS, null, 2), { encoding: 'utf8', mode: 0o600 })
+        await fs.rename(tmp, JOBS_PATH)
+      } catch (error) {
+        console.warn('[doc-vault] 工作记录没有保存：', error && error.message)
+      }
+    })
+    return jobsWrite
+  }
+
+  async function beginJob(draft) {
+    await loadJobs()
+    const now = Date.now()
+    const job = { error: '', ...draft, id: 'job-' + randomUUID(), status: 'running', createdAt: now, updatedAt: now }
+    JOBS.unshift(job)
+    if (JOBS.length > MAX_JOBS) JOBS.length = MAX_JOBS
+    void persistJobs()
+    return job
+  }
+
+  async function patchJob(id, patch) {
+    await loadJobs()
+    const job = JOBS.find((entry) => entry.id === id)
+    if (!job) return
+    Object.assign(job, patch, { updatedAt: Date.now() })
+    void persistJobs()
+  }
+
+  /** Rename a Session; a title nobody sees is not worth failing the work over. */
+  function nameSession(session, title) {
+    if (!title) return
+    try {
+      const titles = ctx.get('sessionTitle')
+      if (titles && typeof titles.rename === 'function') titles.rename(session, String(title).slice(0, 120))
+    } catch (error) {
+      console.warn('[doc-vault] 会话没有命名：', error && error.message)
+    }
+  }
+
+  /**
+   * Create one Session under the document root and drive it as a single
+   * writing turn. Its tools are denied: the draft has to come back as text, so
+   * the diff/confirm flow stays the only thing that writes.
+   */
+  async function openWorkSession(options) {
+    const controller = ctx.get('sessionController')
+    if (!controller || typeof controller.create !== 'function') {
+      throw new Error('当前 profile 没有会话服务，无法在会话里写作')
+    }
+    const sessionId = 'session-' + randomUUID()
+    await controller.create({ sessionId, cwd: options.cwd })
+    const resolved = await controller.resolveAgent(sessionId)
+    if (!resolved || !resolved.agent) {
+      const reason = resolved && resolved.error && resolved.error.message
+      throw new Error('无法在新会话里启动模型' + (reason ? '：' + reason : ''))
+    }
+    const agent = resolved.agent
+    const session = agent.session
+
+    // One model answer, no tool use: the panel still owns every write.
+    try {
+      const tools = ctx.get('tools')
+      const names = tools && typeof tools.definitions === 'function'
+        ? tools.definitions().map((entry) => entry && entry.name).filter(Boolean)
+        : []
+      if (names.length && agent.ctx && agent.ctx.tools && typeof agent.ctx.tools.restrict === 'function') {
+        agent.ctx.tools.restrict({ deny: names })
+      }
+    } catch (error) {
+      console.warn('[doc-vault] 会话工具没有限制：', error && error.message)
+    }
+
+    nameSession(session, options.title)
+
+    // The left sidebar groups Sessions by Workspace; the document root gets one
+    // the first time work runs there.
+    try {
+      const spaces = ctx.get('workspaceRegistry')
+      if (spaces && typeof spaces.resolveByPath === 'function') {
+        let space = await spaces.resolveByPath(options.cwd)
+        if (!space && typeof spaces.create === 'function') space = await spaces.create(options.cwd)
+        if (space && typeof space.attachSession === 'function') await space.attachSession(sessionId)
+      }
+    } catch (error) {
+      console.warn('[doc-vault] 会话没有加入工作区：', error && error.message)
+    }
+
+    // The dialog's model picker applies to this Session only; the output cap
+    // comes from the caller so a long document is not cut off at the default.
+    try {
+      if (options.provider && options.model && agent.model && typeof agent.model.select === 'function') {
+        agent.model.select({ provider: options.provider, model: options.model })
+      }
+      if (options.maxTokens && agent.options) {
+        agent.options.maxTokens = Math.max(8000, Math.min(128000, Math.round(options.maxTokens)))
+      }
+    } catch (error) {
+      console.warn('[doc-vault] 会话模型没有应用：', error && error.message)
+    }
+
+    return {
+      sessionId,
+      session,
+      /** Send one message and resolve with the whole answer, or reject with why not. */
+      async ask(text, timeoutMs) {
+        const wait = timeoutMs || JOB_TIMEOUT_MS
+        const from = session.seq
+        agent.followup({
+          id: 'msg-' + randomUUID(),
+          role: 'user',
+          content: [{ type: 'text', text }],
+          source: { kind: 'user' },
+        })
+        const store = ctx.get('sessions')
+        try {
+          if (store && typeof store.flush === 'function') await store.flush(session)
+        } catch {
+          /* the log still appends; flush is only an early durability hint */
+        }
+        const deadline = Date.now() + wait
+        while (Date.now() < deadline) {
+          await new Promise((done) => setTimeout(done, JOB_POLL_MS))
+          let answer = null
+          let ended = null
+          for (const event of session.snapshotEvents(from)) {
+            if (event.type === 'assistant/message') {
+              const blocks = (event.data && event.data.message && event.data.message.content) || []
+              // A step that only calls tools is not the answer yet.
+              if (!blocks.some((block) => block && block.type === 'tool-call')) answer = event
+            } else if (event.type === 'turn/end') {
+              ended = event
+            }
+          }
+          if (answer) {
+            if (answer.data.interrupted) throw new Error('模型输出被中断了，请重试')
+            return ((answer.data.message && answer.data.message.content) || [])
+              .filter((block) => block && block.type === 'text')
+              .map((block) => block.text)
+              .join('')
+          }
+          if (ended) {
+            const reason = (ended.data && ended.data.reason) || {}
+            if (reason.kind === 'max-tokens') throw new Error('模型输出达到长度上限，请把要求写短一些')
+            if (reason.kind === 'error') {
+              throw new Error('模型调用失败：' + ((reason.error && reason.error.message) || '未知错误'))
+            }
+            if (reason.kind === 'aborted') throw new Error('模型调用被中止了')
+            throw new Error('模型没有返回内容')
+          }
+        }
+        throw new Error('模型在新会话里超过 ' + Math.round(wait / 60000) + ' 分钟没有回应')
+      },
+    }
+  }
+
+  /** The drawer's data: newest first, and never the whole history. */
+  async function handleJobs(res) {
+    const list = await loadJobs()
+    json(res, 200, { jobs: list.slice(0, 100) })
+  }
+
 
 
   /** Clone the repository for a repository mode, or update an existing clone. */
@@ -1144,6 +1371,8 @@ export function apply(ctx, initialConfig) {
   /* ---------------------------------------------------------------- HTTP */
 
   function json(res, status, payload) {
+    // Work keeps running after the page leaves; its response has nobody to answer.
+    if (res.destroyed || res.writableEnded) return
     const body = JSON.stringify(payload)
     res.writeHead(status, {
       'content-type': 'application/json; charset=utf-8',
@@ -1262,28 +1491,6 @@ export function apply(ctx, initialConfig) {
       // not belong to a chat session, so give them one stable synthetic id.
       sessionId: options.sessionId || 'doc-vault',
     })
-  }
-
-  /** Collect a complete, non-streamed reply and reject cut-off responses. */
-  async function collectReply(options) {
-    let text = ''
-    let failure = null
-    let finished = false
-    for await (const chunk of modelStream(options)) {
-      if (!chunk) continue
-      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-      else if (chunk.type === 'text' && typeof chunk.text === 'string') text += chunk.text
-      else if (chunk.type === 'finish' && chunk.reason) {
-        finished = true
-        if (chunk.reason.kind !== 'stop') {
-          const detail = chunk.reason.failure
-          failure = new Error(detail && detail.message ? detail.message : `模型调用未正常结束（${chunk.reason.kind}）`)
-        }
-      }
-    }
-    if (failure) throw failure
-    if (!finished) throw new Error('模型响应中断，没有收到结束标记')
-    return text
   }
 
   /** Repository conventions that travel with the document, capped for prompt size. */
@@ -2025,16 +2232,15 @@ export function apply(ctx, initialConfig) {
     if (!before.trim()) return json(res, 400, { error: '文档是空的' })
     const rel = relative(rootReal, target).split(sep).join('/')
     const agents = await repoConventions(rootReal)
-    // Closing the review dialog aborts the browser request; stop the model
-    // instead of leaving an invisible proposal behind.
-    const controller = new AbortController()
-    const stop = () => controller.abort()
-    res.once('close', stop)
-    const system = [
+    const label = documentLabel(before, basename(target))
+    const rules = [
       DOC_SITE_RULES,
       '',
       `今天日期：${todayIso()}。`,
       agents ? '\n该文档仓库的协作约定（节选）：\n' + agents : '',
+      '',
+      '这一次工作由文档站发起：你的回复就是新文档的正文，文档站会预览差异，用户确认后才写入文件。',
+      '只输出一份完整文档，用 <<<DOC>>> 和 <<<END>>> 包住；不要调用任何工具，不要修改文件，不要解释。',
     ].join('\n')
     const user = [
       `文档路径：${rel}`,
@@ -2048,19 +2254,30 @@ export function apply(ctx, initialConfig) {
       before,
       '@@@DOC_END@@@',
     ].join('\n')
+
+    // The work runs in its own Session, so leaving the page no longer kills it
+    // and the left sidebar keeps the conversation.
+    const work = await openWorkSession({
+      cwd: rootReal,
+      title: '文档站 · 修订《' + label + '》',
+      provider,
+      model,
+      maxTokens: Math.min(128000, Math.max(8000, Math.ceil(before.length * 1.2) + 4000)),
+    })
+    const job = await beginJob({
+      kind: 'revise',
+      sessionId: work.sessionId,
+      path: rel,
+      title: label,
+      cwd: rootReal,
+      instruction: instruction.slice(0, 200),
+    })
+
     const run = async (repair) => {
-      const prompt = repair
-        ? `${user}\n\n上一次输出没有通过校验：${repair}\n请重新输出完整文档，严格用 <<<DOC>>> 和 <<<END>>> 包住，不要输出其他内容。`
-        : user
-      const reply = await collectReply({
-        provider,
-        model,
-        system,
-        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-        maxTokens: Math.min(128000, Math.max(8000, Math.ceil(before.length * 1.2) + 4000)),
-        temperature: 0.2,
-        signal: controller.signal,
-      })
+      const text = repair
+        ? `上一次输出没有通过校验：${repair}\n请重新输出完整文档，严格用 <<<DOC>>> 和 <<<END>>> 包住，不要输出其他内容。`
+        : `${rules}\n\n---\n\n${user}`
+      const reply = await work.ask(text)
       return stampUpdated(extractDocument(reply).replace(/\r\n?/g, '\n'))
     }
 
@@ -2068,8 +2285,9 @@ export function apply(ctx, initialConfig) {
     try {
       after = await run('')
     } catch (error) {
-      if (controller.signal.aborted) return
-      return json(res, 502, { error: '模型调用失败：' + (error && error.message ? error.message : String(error)) })
+      const message = error && error.message ? error.message : String(error)
+      await patchJob(job.id, { status: 'failed', error: message })
+      return json(res, 502, { error: '模型调用失败：' + message, sessionId: work.sessionId, jobId: job.id })
     }
     try {
       validateRevision(before, after)
@@ -2078,12 +2296,20 @@ export function apply(ctx, initialConfig) {
         after = await run(error.message)
         validateRevision(before, after)
       } catch (second) {
-        if (controller.signal.aborted) return
-        return json(res, 502, { error: '模型没有给出可用的修订稿：' + (second && second.message ? second.message : String(second)) })
+        const message = second && second.message ? second.message : String(second)
+        await patchJob(job.id, { status: 'failed', error: message })
+        return json(res, 502, {
+          error: '模型没有给出可用的修订稿：' + message,
+          sessionId: work.sessionId,
+          jobId: job.id,
+        })
       }
     }
-    if (controller.signal.aborted || res.destroyed) return
-    if (after.trim() === before.trim()) return json(res, 400, { error: '模型没有做出修改，请把要求写得更具体' })
+    if (after.trim() === before.trim()) {
+      const message = '模型没有做出修改，请把要求写得更具体'
+      await patchJob(job.id, { status: 'failed', error: message })
+      return json(res, 400, { error: message, sessionId: work.sessionId, jobId: job.id })
+    }
     if (!after.endsWith('\n')) after += '\n'
 
     const diff = await diffDocuments(before, after, rel)
@@ -2092,7 +2318,6 @@ export function apply(ctx, initialConfig) {
       if (Date.now() - value.createdAt > PROPOSAL_TTL) proposals.delete(key)
     }
     const token = randomUUID()
-    if (controller.signal.aborted || res.destroyed) return
     proposals.set(token, {
       token,
       target,
@@ -2103,9 +2328,12 @@ export function apply(ctx, initialConfig) {
       instruction,
       createdAt: Date.now(),
     })
+    await patchJob(job.id, { status: 'done', added: stats.added, removed: stats.removed })
     json(res, 200, {
       ok: true,
       token,
+      sessionId: work.sessionId,
+      jobId: job.id,
       path: target,
       rel,
       name: basename(target),
@@ -2149,9 +2377,6 @@ export function apply(ctx, initialConfig) {
 
     const skill = await readSkillBundle()
     const readme = await readRootReadme(rootReal)
-    const controller = new AbortController()
-    const stop = () => controller.abort()
-    res.once('close', stop)
 
     const system = [
       '你是文档站的写作助手。根据下面的写作 Skill、文档库 README 和用户要求，写一篇完整、可独立阅读的 Markdown 文档。',
@@ -2166,25 +2391,37 @@ export function apply(ctx, initialConfig) {
       '不要输出解释、前言或代码围栏。',
       '遵循 Skill 里的 # / ## 章节层级、自定义标签语法和 frontmatter 约定；README 有更具体的仓库规则时，以 README 为准。',
       '不要编造无法核对的事实，代码、命令和路径要具体。',
+      '这一次工作由文档站发起：你的回复就是新文档的内容，文档站负责写文件。',
+      '只输出上面格式规定的内容，不要调用任何工具，不要自己写文件。',
       '',
       skill ? '写作 Skill：\n' + skill : '写作 Skill：未找到。',
       readme ? '\n文档库 README：\n' + readme : '',
     ].join('\n')
     const user = '写作要求：\n' + prompt
 
+    // The work runs in its own Session under the document root, so the left
+    // sidebar keeps it and leaving the page no longer cancels the model.
+    const work = await openWorkSession({
+      cwd: rootReal,
+      title: '文档站 · 新建：' + prompt.slice(0, 40),
+      provider,
+      model,
+      maxTokens: 24000,
+    })
+    const job = await beginJob({
+      kind: 'create',
+      sessionId: work.sessionId,
+      path: relative(rootReal, dir).split(sep).join('/'),
+      title: prompt.slice(0, 80),
+      cwd: rootReal,
+      instruction: prompt.slice(0, 200),
+    })
+
     const generate = async (repair) => {
       const promptText = repair
-        ? `${user}\n\n上一次输出没有通过校验：${repair}\n请重新按 <<<META>>> / <<<DOC>>> / <<<END>>> 格式输出完整文档。`
-        : user
-      const reply = await collectReply({
-        provider,
-        model,
-        system,
-        messages: [{ role: 'user', content: [{ type: 'text', text: promptText }] }],
-        maxTokens: 24000,
-        temperature: 0.3,
-        signal: controller.signal,
-      })
+        ? `上一次输出没有通过校验：${repair}\n请重新按 <<<META>>> / <<<DOC>>> / <<<END>>> 格式输出完整文档。`
+        : `${system}\n\n---\n\n${user}`
+      const reply = await work.ask(promptText)
       const parsed = parseNewDocumentReply(reply)
       validateNewDocument(parsed.content)
       const heading = (/^#\s+(.+)$/m.exec(parsed.content) || [])[1] || ''
@@ -2198,15 +2435,15 @@ export function apply(ctx, initialConfig) {
     try {
       draft = await generate('')
     } catch (error) {
-      if (controller.signal.aborted) return
+      const message = error && error.message ? error.message : String(error)
       try {
-        draft = await generate(error && error.message ? error.message : String(error))
+        draft = await generate(message)
       } catch (second) {
-        if (controller.signal.aborted) return
-        return json(res, 502, { error: '模型没有给出可用的文档：' + (second && second.message ? second.message : String(second)) })
+        const why = second && second.message ? second.message : String(second)
+        await patchJob(job.id, { status: 'failed', error: why })
+        return json(res, 502, { error: '模型没有给出可用的文档：' + why, sessionId: work.sessionId, jobId: job.id })
       }
     }
-    if (controller.signal.aborted || res.destroyed) return
 
     let name = draft.name
     let target = join(dir, name + '.md')
@@ -2222,11 +2459,22 @@ export function apply(ctx, initialConfig) {
     try {
       await fs.writeFile(target, draft.content, { encoding: 'utf8', flag: 'wx', mode: 0o644 })
     } catch (error) {
-      if (error && error.code === 'EEXIST') return json(res, 409, { error: '同名文档已存在' })
-      return json(res, 500, { error: error && error.message ? error.message : String(error) })
+      const message = error && error.message ? error.message : String(error)
+      await patchJob(job.id, { status: 'failed', error: message })
+      if (error && error.code === 'EEXIST') {
+        return json(res, 409, { error: '同名文档已存在', sessionId: work.sessionId, jobId: job.id })
+      }
+      return json(res, 500, { error: message, sessionId: work.sessionId, jobId: job.id })
     }
     await waitForQuiet(5000)
     await scan()
+    // The draft carries the real title: name the Session after it now.
+    nameSession(work.session, '文档站 · 新建《' + draft.title + '》')
+    await patchJob(job.id, {
+      status: 'done',
+      title: draft.title,
+      path: relative(rootReal, target).split(sep).join('/'),
+    })
     json(res, 200, {
       ok: true,
       path: target,
@@ -2236,6 +2484,8 @@ export function apply(ctx, initialConfig) {
       bytes: Buffer.byteLength(draft.content),
       skill: Boolean(skill),
       readme: Boolean(readme),
+      sessionId: work.sessionId,
+      jobId: job.id,
     })
   }
 
@@ -3030,6 +3280,7 @@ export function apply(ctx, initialConfig) {
             if (sub === '/tree' || sub === '/tree/') return await handleTree(res, url)
             if (sub === '/file' || sub === '/file/') return await handleFile(res, url)
             if (sub === '/models' || sub === '/models/') return json(res, 200, await modelCatalog())
+            if (sub === '/jobs' || sub === '/jobs/') return await handleJobs(res)
             if (sub === '/config' || sub === '/config/') return json(res, 200, await configPayload())
             if (sub === '/key' || sub === '/key/') {
               // The page may copy the public half; the private half stays on disk.
