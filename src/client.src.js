@@ -2291,6 +2291,328 @@ window.__ModuleLoader__.load({
 		}
 
 
+		/**
+		 * 划词追问: the reader asks their own question about a selection and
+		 * gets the answer in this panel, streamed like an explanation.
+		 */
+		function AskDialog(props) {
+			const { text, section, docTitle, context, t, onClose, assistant, assistantLabel } = props;
+			const [question, setQuestion] = useState("");
+			const [run, setRun] = useState(null);
+			const [answer, setAnswer] = useState("");
+			const [status, setStatus] = useState("idle");
+			const [error, setError] = useState("");
+			const [copied, setCopied] = useState(false);
+			const answerRef = useRef("");
+			const copyTimer = useRef(0);
+			const bodyRef = useRef(null);
+			const abortRef = useRef(null);
+
+			useEffect(() => {
+				return () => {
+					if (abortRef.current) abortRef.current.abort();
+					if (copyTimer.current) clearTimeout(copyTimer.current);
+				};
+			}, []);
+
+			useEffect(() => {
+				if (!run) return undefined;
+				answerRef.current = "";
+				setAnswer("");
+				setError("");
+				setStatus("loading");
+				let alive = true;
+				let raf = 0;
+				let sawDone = false;
+				const controller = new AbortController();
+				abortRef.current = controller;
+				const flush = () => {
+					raf = 0;
+					if (alive) setAnswer(answerRef.current);
+				};
+				const schedule = () => {
+					if (!raf) raf = requestAnimationFrame(flush);
+				};
+				const consume = (payload) => {
+					if (!payload) return;
+					if (typeof payload.delta === "string") {
+						answerRef.current += payload.delta;
+						schedule();
+					} else if (payload.error) {
+						throw new Error(payload.error);
+					}
+				};
+				(async () => {
+					try {
+						const res = await fetch(API + "/ask", {
+							method: "POST",
+							credentials: "same-origin",
+							headers: {
+								accept: "text/event-stream",
+								"content-type": "application/json",
+								"x-mdb-write": "1",
+							},
+							body: JSON.stringify({
+								text,
+								section,
+								docTitle,
+								context,
+								question: run.question,
+								provider: assistant ? assistant.provider : "",
+								model: assistant ? assistant.model : "",
+							}),
+							signal: controller.signal,
+						});
+						if (!res.ok) {
+							const body = await res.json().catch(() => ({}));
+							throw new Error(body.error || "HTTP " + res.status);
+						}
+						if (!res.body) throw new Error("当前浏览器不支持流式读取");
+						const reader = res.body.getReader();
+						const decoder = new TextDecoder();
+						let buffer = "";
+						let done = false;
+						while (!done) {
+							const part = await reader.read();
+							if (part.done) break;
+							buffer += decoder.decode(part.value, { stream: true });
+							let cut = buffer.indexOf("\n\n");
+							while (cut >= 0) {
+								const frame = buffer.slice(0, cut);
+								buffer = buffer.slice(cut + 2);
+								for (const line of frame.split("\n")) {
+									if (!line.startsWith("data:")) continue;
+									const raw = line.slice(5).trim();
+									if (!raw) continue;
+									let payload;
+									try {
+										payload = JSON.parse(raw);
+									} catch (e) {
+										continue;
+									}
+									if (payload.done) {
+										sawDone = true;
+										break;
+									}
+									consume(payload);
+								}
+								cut = buffer.indexOf("\n\n");
+							}
+						}
+						buffer += decoder.decode();
+						if (!done && buffer.trim()) {
+							for (const line of buffer.split("\n")) {
+								if (!line.startsWith("data:")) continue;
+								const raw = line.slice(5).trim();
+								if (!raw) continue;
+								let payload;
+								try {
+									payload = JSON.parse(raw);
+								} catch (e) {
+									continue;
+								}
+								if (payload.done) {
+									sawDone = true;
+									break;
+								}
+								consume(payload);
+							}
+						}
+						if (alive) {
+							setAnswer(answerRef.current);
+							if (!sawDone && !controller.signal.aborted) {
+								setError(t("askInterrupted"));
+								setStatus("error");
+							} else {
+								setStatus("done");
+							}
+						}
+					} catch (e) {
+						if (alive && !controller.signal.aborted) {
+							setError(e && e.message ? e.message : String(e));
+							setStatus("error");
+						}
+					}
+				})();
+				return () => {
+					alive = false;
+					controller.abort();
+					if (raf) cancelAnimationFrame(raf);
+				};
+			}, [run, text, section, docTitle, context, assistant && assistant.provider, assistant && assistant.model]);
+
+			useEffect(() => {
+				const el = bodyRef.current;
+				if (!el) return;
+				const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+				if (nearBottom) el.scrollTop = el.scrollHeight;
+			}, [answer, status]);
+
+			const html = useMemo(() => {
+				if (!answer) return "";
+				try {
+					return PiMD.render(answer, { prefix: "kb-ask" });
+				} catch (e) {
+					return "";
+				}
+			}, [answer]);
+
+			const copy = async () => {
+				if (!answer) return;
+				try {
+					await writeClipboard(answer);
+					setCopied(true);
+					if (copyTimer.current) clearTimeout(copyTimer.current);
+					copyTimer.current = setTimeout(() => setCopied(false), 1600);
+				} catch (e) {
+					/* the button simply stays uncopied */
+				}
+			};
+
+			const submit = () => {
+				const asked = question.trim();
+				if (!asked || status === "loading") return;
+				setRun({ question: asked, at: Date.now() });
+			};
+
+			const retry = () => {
+				if (!run) return;
+				setRun({ question: run.question, at: Date.now() });
+			};
+
+			const busy = status === "loading";
+			const empty = status === "done" && !answer.trim();
+			const canRetry = status === "error" || empty;
+
+			const body = [];
+			if (run) {
+				body.push(
+					h(
+						"div",
+						{ key: "question", className: "kb-ask-question" },
+						h("span", { className: "kb-ask-question-label" }, t("askQuestionLabel")),
+						h("span", { className: "kb-ask-question-text" }, run.question)
+					)
+				);
+			}
+			body.push(
+				answer
+					? h("div", {
+							key: "answer",
+							ref: bodyRef,
+							className: "kb-explain-body",
+							dangerouslySetInnerHTML: { __html: html },
+					  })
+					: null,
+				error ? h("div", { key: "error", className: "kb-banner" }, error) : null,
+				busy
+					? h(
+							"div",
+							{ key: "loading", className: "kb-loading" },
+							h("span", { className: "kb-spinner" }),
+							t("askLoading")
+					  )
+					: null,
+				empty ? h("div", { key: "empty", className: "kb-revise-empty" }, t("askEmpty")) : null
+			);
+
+			const footer = [];
+			if (status === "idle" || status === "error" || empty) {
+				footer.push(
+					h(
+						"div",
+						{ key: "field", className: "kb-ask-field" },
+						h("textarea", {
+							className: "kb-revise-input kb-ask-input",
+							rows: 2,
+							autoFocus: true,
+							value: question,
+							placeholder: t("askPlaceholder"),
+							disabled: busy,
+							onChange: (event) => setQuestion(event.target.value),
+							onKeyDown: (event) => {
+								if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+									event.preventDefault();
+									submit();
+								}
+							},
+						})
+					)
+				);
+			}
+			footer.push(h("span", { key: "grow", className: "kb-grow" }));
+			if (assistant) {
+				footer.push(
+					h(
+						"span",
+						{
+							key: "model",
+							className: "kb-model-current",
+							title: assistant.provider + " / " + assistant.model,
+						},
+						t("model") + " " + (assistantLabel || assistant.model)
+					)
+				);
+			}
+			if (canRetry && run) {
+				footer.push(
+					h(
+						"button",
+						{ key: "retry", type: "button", className: "kb-btn", onClick: retry },
+						t("retry")
+					)
+				);
+			}
+			if (answer) {
+				footer.push(
+					h(
+						"button",
+						{
+							key: "copy",
+							type: "button",
+							className: "kb-btn",
+							disabled: !answer,
+							onClick: () => void copy(),
+						},
+						copied ? t("explainCopied") : t("explainCopy")
+					)
+				);
+			}
+			footer.push(
+				h(
+					"button",
+					{
+						key: "ask",
+						type: "button",
+						className: "kb-btn kb-btn-primary",
+						disabled: busy || !question.trim(),
+						onClick: submit,
+					},
+					busy ? t("askLoading") : t("askSubmit")
+				),
+				h(
+					"button",
+					{
+						key: "close",
+						type: "button",
+						className: "kb-btn",
+						onClick: onClose,
+					},
+					t("close")
+				)
+			);
+
+			return h(
+				KbDialog,
+				{ title: t("askTitle"), glyph: "❓", t, onClose, footer },
+				h(
+					"div",
+					{ className: "kb-explain kb-ask" },
+					h("blockquote", { className: "kb-explain-quote" }, text),
+					body
+				)
+			);
+		}
 		function ReviseDialog(props) {
 			const {
 				doc,
@@ -2762,6 +3084,7 @@ window.__ModuleLoader__.load({
 			const [error, setError] = useState(null);
 			const [ctxMenu, setCtxMenu] = useState(null);
 			const [explainTarget, setExplainTarget] = useState(null);
+			const [askTarget, setAskTarget] = useState(null);
 			const [reviseOpen, setReviseOpen] = useState(false);
 			const [reviseSeed, setReviseSeed] = useState({ selection: "", instruction: "" });
 			const [newDocOpen, setNewDocOpen] = useState(false);
@@ -3177,7 +3500,7 @@ window.__ModuleLoader__.load({
 					if (!element || !viewRef.current.contains(element)) return;
 					event.preventDefault();
 					const menuWidth = 156;
-					const menuHeight = 136;
+					const menuHeight = 172;
 					const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8));
 					const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8));
 					setCtxMenu({
@@ -4085,6 +4408,21 @@ window.__ModuleLoader__.load({
 								h("span", { className: "kb-ctxmenu-icon" }, "✦"),
 								h("span", null, t("explain"))
 							),
+							h(
+								"button",
+								{
+									type: "button",
+									role: "menuitem",
+									className: "kb-ctxmenu-item",
+									onClick: () => {
+										const target = ctxMenu;
+										setCtxMenu(null);
+										setAskTarget(target);
+									},
+								},
+								h("span", { className: "kb-ctxmenu-icon" }, "❓"),
+								h("span", null, t("ask"))
+							),
 							readOnly
 								? null
 								: h(
@@ -4138,6 +4476,17 @@ window.__ModuleLoader__.load({
 							assistant,
 							assistantLabel,
 							onClose: () => setExplainTarget(null),
+					  })
+					: null,
+				askTarget
+					? h(AskDialog, {
+							text: askTarget.text,
+							section: askTarget.section,
+							context: askTarget.context,
+							t,
+							assistant,
+							assistantLabel,
+							onClose: () => setAskTarget(null),
 					  })
 					: null,
 				newDocOpen
@@ -4336,6 +4685,14 @@ window.__ModuleLoader__.load({
 				model: "模型",
 				modelLoading: "加载模型…",
 				explainTitle: "解释选中内容",
+				ask: "追问",
+				askTitle: "追问选中的内容",
+				askQuestionLabel: "你的问题",
+				askPlaceholder: "例如：这里的缓存失效是指什么？为什么不用本地缓存？",
+				askSubmit: "提问",
+				askLoading: "正在回答…",
+				askEmpty: "模型没有返回内容。",
+				askInterrupted: "回答中断，已保留收到的部分。",
 				explainLoading: "正在解释…",
 				explainEmpty: "模型没有返回解释内容。",
 				explainQuote: "选中文字",
@@ -4538,6 +4895,14 @@ window.__ModuleLoader__.load({
 				model: "Model",
 				modelLoading: "Loading models…",
 				explainTitle: "Explain selection",
+				ask: "Ask",
+				askTitle: "Ask about the selection",
+				askQuestionLabel: "Your question",
+				askPlaceholder: "e.g. what does cache invalidation mean here? why not a local cache?",
+				askSubmit: "Ask",
+				askLoading: "Answering…",
+				askEmpty: "The model returned nothing.",
+				askInterrupted: "The answer was interrupted; the received part is kept.",
 				explainLoading: "Explaining…",
 				explainEmpty: "The model returned no explanation.",
 				explainQuote: "Selected text",

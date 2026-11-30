@@ -1206,6 +1206,27 @@
   max-height: 120px;
   overflow-y: auto;
 }
+/* 划词追问: the reader's own question, then the answer. */
+.kb-ask-field { flex: 1 1 auto; min-width: 0; }
+.kb-ask-input {
+  width: 100%;
+  min-height: 62px;
+  resize: vertical;
+}
+.kb-ask-question {
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 9px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+}
+.kb-ask-question-label {
+  font-size: 11px; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--fg-3);
+}
+.kb-ask-question-text {
+  font-size: 14px; font-weight: 600; color: var(--fg-0); line-height: 1.6;
+}
+
 .kb-explain-body {
   max-height: 52vh;
   overflow-y: auto;
