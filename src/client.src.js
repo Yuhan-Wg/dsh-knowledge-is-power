@@ -2608,13 +2608,6 @@ window.__ModuleLoader__.load({
 			return out;
 		}
 
-		/** A document's display name: Markdown drops its extension, others keep it. */
-		function docTitle(entry) {
-			if (!entry) return "";
-			const name = entry.name || String(entry.rel || entry.path || "").split("/").pop() || "";
-			return MARKDOWN_FILE.test(name) ? name.replace(/\.(md|markdown|mdx)$/i, "") : name;
-		}
-
 		/* ---- In-document anchors ----
 		   The tutorial pages carry a 目录 card whose links point at `#ch0`… and
 		   `#case-a`…, but the renderer emits no heading ids, so nothing handled
@@ -3146,31 +3139,25 @@ window.__ModuleLoader__.load({
 				}
 			}, [doc, docPrefix, docIsMarkdown]);
 
-			/**
-			 * Every Markdown document, in tree order. The footer's chapter
-			 * navigation only walks rendered documents; non-Markdown files are
-			 * reachable from the picker instead.
-			 */
-			const allFiles = useMemo(() => {
-				const out = [];
-				for (const root of (tree && tree.roots) || []) {
-					for (const entry of root.files || []) {
-						if (entry.markdown === false) continue;
-						if (entry.markdown === undefined && !MARKDOWN_FILE.test(entry.name || entry.rel || "")) continue;
-						out.push(entry);
-					}
-				}
-				return out;
-			}, [tree]);
-
-			const nextDoc = useMemo(() => {
-				if (!doc || !doc.path) return null;
-				const at = allFiles.findIndex((entry) => entry.path === doc.path);
-				return at >= 0 ? allFiles[at + 1] || null : null;
-			}, [allFiles, doc]);
-
 			const [sectionIndex, setSectionIndex] = useState(0);
 			const [activeBlock, setActiveBlock] = useState(-1);
+			/**
+			 * The section that carries the document's own title: the first `#`
+			 * when it names the document. It is the cover page, not a chapter,
+			 * so the outline lists it apart and the chapter count skips it.
+			 */
+			const coverIndex = useMemo(() => {
+				if (!sections.length) return -1;
+				const first = sections[0];
+				if (!first || !first.title || first.isHero) return -1;
+				const meta = parseFrontmatter(doc && doc.content ? doc.content : "");
+				const title = (meta && meta.title) || "";
+				if (title && !sameTitle(first.title, title)) return -1;
+				return 0;
+			}, [sections, doc]);
+
+			const chapterCount = sections.length - (coverIndex >= 0 ? 1 : 0);
+
 			const activeSection = sections[sectionIndex] || sections[0] || null;
 
 			/**
@@ -3304,34 +3291,30 @@ window.__ModuleLoader__.load({
 			const nextStop = useMemo(() => {
 				if (!doc) return null;
 				const after = sectionIndex + 1;
-				if (after < sections.length) {
-					const section = sections[after];
-					return {
-						kind: "section",
-						index: after,
-						title: (section && section.title) || "§" + (after + 1),
-					};
-				}
-				return nextDoc ? { kind: "doc", path: nextDoc.path, title: docTitle(nextDoc) } : null;
-			}, [doc, sections, sectionIndex, nextDoc]);
+				if (after >= sections.length) return null;
+				const section = sections[after];
+				return {
+					kind: "section",
+					index: after,
+					title: (section && section.title) || "§" + (after + 1),
+				};
+			}, [doc, sections, sectionIndex]);
 
-			/** The mirror of nextStop: the previous section, else the previous file. */
+			/**
+			 * The mirror of nextStop: the previous chapter of this document.
+			 * The cover is not a chapter, so the first chapter has no previous.
+			 */
 			const prevStop = useMemo(() => {
 				if (!doc) return null;
 				const before = sectionIndex - 1;
-				if (before >= 0) {
-					const section = sections[before];
-					return {
-						kind: "section",
-						index: before,
-						title: (section && section.title) || "§" + (before + 1),
-					};
-				}
-				if (!doc.path) return null;
-				const at = allFiles.findIndex((entry) => entry.path === doc.path);
-				const before2 = at > 0 ? allFiles[at - 1] : null;
-				return before2 ? { kind: "doc", path: before2.path, title: docTitle(before2) } : null;
-			}, [doc, sections, sectionIndex, allFiles]);
+				if (before < 0 || before === coverIndex) return null;
+				const section = sections[before];
+				return {
+					kind: "section",
+					index: before,
+					title: (section && section.title) || "§" + (before + 1),
+				};
+			}, [doc, sections, sectionIndex, coverIndex]);
 
 			anchorCtx.current = {
 				sections,
@@ -3370,12 +3353,11 @@ window.__ModuleLoader__.load({
 					.join("\n");
 				// The first heading names the whole document, so it gets the page's
 				// own headline treatment instead of looking like any other chapter.
-				const frontmatterTitle = (docMeta && docMeta.title) || "";
 				const isDocTitle = Boolean(
 					activeSection.title &&
 						!activeSection.isHero &&
-						sectionIndex === 0 &&
-						(!frontmatterTitle || sameTitle(activeSection.title, frontmatterTitle))
+						sectionIndex === coverIndex &&
+						coverIndex >= 0
 				);
 				const headHtml = isDocTitle
 					? '<div class="kb-section-head kb-doc-head"><h1 class="kb-doc-title">' +
@@ -3392,7 +3374,7 @@ window.__ModuleLoader__.load({
 					(activeSection.header || "") +
 					rendered
 				);
-			}, [activeSection, sectionIndex, docMeta]);
+			}, [activeSection, sectionIndex, coverIndex]);
 
 			useEffect(() => {
 				if (shownMode === "html") {
@@ -3744,14 +3726,36 @@ window.__ModuleLoader__.load({
 									"div",
 									{ className: "kb-outline-head" },
 									h("span", { className: "kb-outline-title" }, t("outline")),
-									h("span", { className: "kb-outline-count" }, sections.length + " " + t("chaptersUnit")),
+									h("span", { className: "kb-outline-count" }, chapterCount + " " + t("chaptersUnit")),
 									h("span", { className: "kb-grow" }),
 									h("span", { className: "kb-outline-hint" }, t("explainHint"))
 								),
 								h(
 									"div",
 									{ className: "kb-outline-body" },
+									coverIndex >= 0
+										? h(
+												"div",
+												{ className: "kb-outline-cover" },
+												h(
+													"span",
+													{ className: "kb-outline-cover-label" },
+													t("outlineDocTitle")
+												),
+												h(
+													"button",
+													{
+														type: "button",
+														className: "kb-outline-cover-item",
+														"data-on": sectionIndex === coverIndex ? "1" : undefined,
+														onClick: () => gotoSection(coverIndex, -1),
+													},
+													h("span", { className: "kb-outline-label" }, sections[coverIndex].title)
+												)
+										  )
+										: null,
 									sections.map((section, index) => {
+										if (index === coverIndex) return null;
 										const active = index === sectionIndex;
 										// Only the active section shows its ## children, so the
 										// nav stays short and the hierarchy stays readable.
@@ -3899,7 +3903,7 @@ window.__ModuleLoader__.load({
 																h(
 																	"span",
 																	{ className: "kb-next-label" },
-																	t(prevStop.kind === "section" ? "prevSection" : "prevChapter")
+																	t("prevChapter")
 																),
 																h("span", { className: "kb-next-title" }, prevStop.title)
 															)
@@ -3923,7 +3927,7 @@ window.__ModuleLoader__.load({
 																h(
 																	"span",
 																	{ className: "kb-next-label" },
-																	t(nextStop.kind === "section" ? "nextSection" : "nextChapter")
+																	t("nextChapter")
 																),
 																h("span", { className: "kb-next-title" }, nextStop.title)
 															),
@@ -4209,6 +4213,7 @@ window.__ModuleLoader__.load({
 				chooseDir: "选择目录",
 				outline: "目录",
 				chaptersUnit: "章",
+				outlineDocTitle: "文档标题",
 				settingsIntro: "选择文档来源，改动立即生效。",
 				modeHeading: "文档来源",
 				modeDesc: "文档来源。",
@@ -4408,6 +4413,7 @@ window.__ModuleLoader__.load({
 				chooseDir: "Choose directory",
 				outline: "Outline",
 				chaptersUnit: "chapters",
+				outlineDocTitle: "Document title",
 				modeHeading: "Document source",
 				modeDesc: "Where documents come from.",
 				modeLocal: "Local directory",

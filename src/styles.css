@@ -189,6 +189,31 @@
 
 .kb-outline-group { margin-bottom: 3px; }
 
+/* The document title is not a chapter: it sits above the list, apart from
+   the chapter entries, so the two never read as the same kind of thing. */
+.kb-outline-cover {
+  margin: 2px 0 10px;
+  padding: 0 10px 10px;
+  border-bottom: 1px solid var(--bg-4);
+}
+.kb-outline-cover-label {
+  display: block; margin-bottom: 2px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .5px;
+  text-transform: uppercase; color: var(--fg-3);
+}
+.kb-outline-cover-item {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  border: 0; background: none; border-radius: var(--radius-sm);
+  padding: 2px 0; font: inherit; font-size: 13px; font-weight: 700;
+  color: var(--fg-2); line-height: 1.45;
+}
+.kb-outline-cover-item:hover { color: var(--fg-0); }
+.kb-outline-cover-item[data-on="1"] { color: var(--accent); }
+.kb-outline-cover-item .kb-outline-label {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  white-space: normal; overflow: hidden;
+}
+
 .kb-outline-item {
   display: flex; align-items: center; gap: 6px;
   width: 100%; text-align: left; cursor: pointer;
@@ -254,19 +279,19 @@
   border-bottom: none; padding-bottom: 0;
 }
 
-/* The document's own title (the first heading) sits one size above a chapter
+/* The document's own title (the first heading) sits well above a chapter
    title, so the page opens on a headline rather than another chapter. */
-.kb-doc-head { margin: 0 0 22px; }
+.kb-doc-head { margin: 0 0 26px; }
 .kb-doc-head .kb-doc-title {
-  margin: 0; padding: 0 0 14px;
-  font-size: 34px; font-weight: 800;
-  letter-spacing: -0.2px; line-height: 1.28;
+  margin: 0; padding: 0 0 18px;
+  font-size: 40px; font-weight: 800;
+  letter-spacing: -0.8px; line-height: 1.2;
   color: var(--fg-0);
-  border-bottom: 2px solid var(--bg-4);
-  background: linear-gradient(180deg, transparent 88%, var(--accent-dim) 88%);
+  border-bottom: 3px solid var(--bg-4);
+  text-wrap: balance;
 }
 @media (max-width: 900px) {
-  .kb-doc-head .kb-doc-title { font-size: 28px; }
+  .kb-doc-head .kb-doc-title { font-size: 31px; }
 }
 
 /* A level-2 block is a plain heading with a disclosure arrow, matching the
@@ -856,8 +881,12 @@
    centred — a reader scanning for "what's next" looks to the same corner every
    time. */
 .kb-next {
+  /* The same width as .kb-doc, so the buttons' outer edges land on the
+     text column: the previous one starts where the text starts, the next
+     one ends where the text ends. */
   margin: 40px 0 8px;
-  padding: 0 20px;
+  max-width: 860px;
+  padding: 0;
 }
 
 .kb-next-bar {
