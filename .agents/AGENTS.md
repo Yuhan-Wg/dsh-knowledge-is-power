@@ -17,6 +17,18 @@
 | `.agents/skills/doc-vault-markdown/references/tags.md` | 组件标签语法，用到哪个查哪个 |
 | `.agents/skills/doc-vault-markdown/references/troubleshooting.md` | 渲染不对时按症状查 |
 
+### 只在拆解开源项目时读
+
+| 文件 | 管什么 |
+|---|---|
+| `.agents/skills/repo-teardown/SKILL.md` | 拆解一个 GitHub 仓库并写成一篇解析文章：事实底座取证、第一性原理考古、架构分章拆解、二次开发路线，以及用组件组织阅读体验 |
+| `.agents/skills/repo-teardown/references/` | 取证命令与证据纪律、架构拆法、组件映射与易错点、实战流程 |
+| `.agents/skills/repo-teardown/templates/case-study.md` | 新写一篇 repo 解析文章时整段复制骨架 |
+
+触发条件：用户点名某个仓库要「拆解 / 解析 / 深挖 / 写一篇分析」，或要把一个 repo
+整理成文档库里的一篇 case-study。**其余任务不要读它**，它会让每次会话都多背一份
+与当前任务无关的流程。
+
 ## 2. 再加载文档库自己的 AGENTS.md
 
 工作目录根部的 `AGENTS.md` 是这份文档库的权威约定（目录与命名、frontmatter 字段、
