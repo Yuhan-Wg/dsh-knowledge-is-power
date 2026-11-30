@@ -2031,7 +2031,7 @@ window.__ModuleLoader__.load({
 							{
 								type: "button",
 								className: "kb-icon-btn",
-								title: closeDisabled ? t("reviseCommitting") : t("close"),
+								title: t("close"),
 								disabled: Boolean(closeDisabled),
 								onClick: onClose,
 							},
@@ -2041,22 +2041,6 @@ window.__ModuleLoader__.load({
 					children,
 					footer ? h("div", { className: "kb-modal-foot" }, footer) : null
 				)
-			);
-		}
-
-		/** Jump from a dialog to the Session that produced the work. */
-		function SessionLink(props) {
-			const { sessionId, t, openSession } = props;
-			if (!sessionId || !openSession) return null;
-			return h(
-				"button",
-				{
-					type: "button",
-					className: "kb-session-link",
-					title: t("workSessionLink"),
-					onClick: () => openSession(sessionId),
-				},
-				"\u2726 " + t("workSessionLink")
 			);
 		}
 
@@ -2306,40 +2290,12 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		function DiffView(props) {
-			const { diff, truncated, t } = props;
-			if (!diff) return h("div", { className: "kb-revise-empty" }, t("reviseNoDiff"));
-			return h(
-				"div",
-				{ className: "kb-diff", role: "region", "aria-label": t("revisePreview") },
-				diff.split("\n").map((line, index) => {
-					let kind = "ctx";
-					if (line.startsWith("@@")) kind = "hunk";
-					else if (
-						line.startsWith("+++") ||
-						line.startsWith("---") ||
-						line.startsWith("diff --git") ||
-						line.startsWith("index ")
-					)
-						kind = "meta";
-					else if (line.startsWith("+")) kind = "add";
-					else if (line.startsWith("-")) kind = "del";
-					return h(
-						"div",
-						{ key: index, className: "kb-diff-line", "data-kind": kind },
-						line || " "
-					);
-				}),
-				truncated ? h("div", { className: "kb-diff-more" }, "…") : null
-			);
-		}
 
 		function ReviseDialog(props) {
 			const {
 				doc,
 				t,
 				onClose,
-				onCommitted,
 				assistant,
 				modelCatalog,
 				onAssistantChange,
@@ -2349,36 +2305,26 @@ window.__ModuleLoader__.load({
 				openSession,
 			} = props;
 			const [instruction, setInstruction] = useState(initialInstruction || "");
-			const [sessionId, setSessionId] = useState("");
-			const [phase, setPhase] = useState("input");
-			const [proposal, setProposal] = useState(null);
-			const [result, setResult] = useState(null);
+			const [busy, setBusy] = useState(false);
 			const [error, setError] = useState("");
-			const abortRef = useRef(null);
 			const aliveRef = useRef(true);
 
 			useEffect(() => {
 				aliveRef.current = true;
 				return () => {
 					aliveRef.current = false;
-					if (abortRef.current) abortRef.current.abort();
 				};
 			}, []);
 
-			const requestClose = () => {
-				if (phase === "committing") return;
-				if (abortRef.current) abortRef.current.abort();
-				onClose();
+			const close = () => {
+				if (!busy) onClose();
 			};
 
-			const generate = async () => {
+			const start = async () => {
 				const request = instruction.trim();
-				if (!request || phase === "generating") return;
-				setPhase("generating");
+				if (!request || busy) return;
+				setBusy(true);
 				setError("");
-				setProposal(null);
-				const controller = new AbortController();
-				abortRef.current = controller;
 				try {
 					const body = await api("/revise", {
 						method: "POST",
@@ -2391,180 +2337,14 @@ window.__ModuleLoader__.load({
 						},
 					});
 					if (!aliveRef.current) return;
-					setSessionId(body.sessionId || "");
-					setProposal(body);
-					setPhase("preview");
+					if (openSession && body && body.sessionId) openSession(body.sessionId);
+					onClose();
 				} catch (e) {
-					if (!controller.signal.aborted && aliveRef.current) {
-						if (e && e.sessionId) setSessionId(e.sessionId);
-						setError(e && e.message ? e.message : String(e));
-						setPhase("error");
-					}
-				}
-			};
-
-			const commit = async () => {
-				if (!proposal || phase === "committing") return;
-				setPhase("committing");
-				setError("");
-				const controller = new AbortController();
-				abortRef.current = controller;
-				try {
-					const body = await api("/revise/commit", {
-						method: "POST",
-						body: { token: proposal.token },
-					});
 					if (!aliveRef.current) return;
-					setResult(body);
-					setPhase("done");
-					if (onCommitted) onCommitted(body);
-				} catch (e) {
-					if (!controller.signal.aborted && aliveRef.current) {
-						setError(e && e.message ? e.message : String(e));
-						setPhase("preview");
-					}
+					setError(e && e.message ? e.message : String(e));
+					setBusy(false);
 				}
 			};
-
-			const plan = proposal && proposal.plan ? proposal.plan : null;
-			const pendingPlan = Boolean(plan && plan.kind === "repo" && plan.mode === "pending");
-			const confirmLabel = pendingPlan ? t("reviseWriteLocal") : t("reviseConfirm");
-			const busyLabel = pendingPlan ? t("reviseWriting") : t("reviseCommitting");
-			const planText = plan
-				? plan.kind === "repo"
-					? (pendingPlan ? t("revisePlanPending") : t("revisePlanRepo")).replace(
-							"{base}",
-							plan.base || "main"
-					  )
-					: t("revisePlanLocal")
-				: "";
-			const stats = proposal
-				? h(
-						"div",
-						{ className: "kb-revise-stats" },
-						h("span", { className: "kb-revise-add" }, "+" + proposal.added),
-						h("span", { className: "kb-revise-del" }, "−" + proposal.removed)
-				  )
-				: null;
-			// A revision is only reviewable when the whole diff is visible. If git
-			// could not produce one, or it was cut off, commit must stay disabled.
-			const diffUsable = Boolean(
-				proposal && proposal.diff && !proposal.diffError && !proposal.diffTruncated
-			);
-
-			let body = null;
-			if (phase === "done" && result) {
-				const lines = [];
-				if (result.committed) {
-					lines.push({ kind: "ok", text: t("reviseCommitted") + (result.commit ? " " + String(result.commit).slice(0, 7) : "") });
-				} else if (result.pendingCommit) {
-					lines.push({ kind: "ok", text: t("revisePendingCommit") });
-				} else {
-					lines.push({ kind: "warn", text: t("reviseUpdated") + "（" + t("reviseNotCommitted") + "）" });
-				}
-				if (result.branch && !result.pendingCommit) lines.push({ kind: "ctx", text: t("reviseBranch") + " " + result.branch });
-				if (result.pushed) {
-					lines.push({ kind: "ok", text: t("revisePushed") + (result.pushedVia ? " (" + result.pushedVia + ")" : "") });
-				} else if (result.committed) {
-					lines.push({
-						kind: "warn",
-						text: t("revisePushPending") + (result.merge && result.merge.reason ? "：" + result.merge.reason : ""),
-					});
-				}
-				if (result.pushed && result.merge) {
-					lines.push({
-						kind: result.merge.merged ? "ok" : "warn",
-						text: t("reviseMerge") + " " + (result.merge.merged ? t("reviseMerged") : (result.merge.reason || t("reviseNotMerged"))),
-					});
-				} else if (!result.committed && result.merge && result.merge.reason) {
-					lines.push({ kind: "warn", text: result.merge.reason });
-				}
-				if (result.indexNote) lines.push({ kind: "ctx", text: result.indexNote });
-				body = h(
-					"div",
-					{ className: "kb-revise-result" },
-					lines.map((line, index) => h("div", { key: index, "data-kind": line.kind }, line.text)),
-					result.merge && result.merge.pr
-						? h(
-								"a",
-								{
-									className: "kb-revise-link",
-									href: result.merge.pr,
-									target: "_blank",
-									rel: "noreferrer",
-								},
-								result.merge.pr
-						  )
-						: null
-				);
-			} else if (phase === "preview" || phase === "committing") {
-				body = h(
-					"div",
-					{ className: "kb-revise-preview" },
-					h("div", { className: "kb-revise-plan" }, planText),
-					stats,
-					error ? h("div", { className: "kb-banner" }, error) : null,
-					proposal && proposal.diffError
-						? h("div", { className: "kb-revise-warning" }, t("reviseDiffError") + proposal.diffError)
-						: null,
-					proposal && !proposal.diff && !proposal.diffError
-						? h("div", { className: "kb-revise-warning" }, t("reviseDiffMissing"))
-						: null,
-					proposal && proposal.diffTruncated
-						? h("div", { className: "kb-revise-warning" }, t("reviseDiffTruncated"))
-						: null,
-					h(DiffView, {
-						diff: proposal ? proposal.diff : "",
-						truncated: proposal ? proposal.diffTruncated : false,
-						t,
-					}),
-					phase === "committing"
-						? h(
-								"div",
-								{ className: "kb-loading" },
-								h("span", { className: "kb-spinner" }),
-								busyLabel
-						  )
-						: null
-				);
-			} else {
-				body = h(
-					"div",
-					{ className: "kb-revise-form" },
-					selection
-						? h(
-								"div",
-								{ className: "kb-revise-selection-wrap" },
-								h("div", { className: "kb-revise-selection-label" }, t("reviseSelectionLabel")),
-								h("blockquote", { className: "kb-explain-quote kb-revise-selection" }, selection)
-						  )
-						: null,
-					h("textarea", {
-						className: "kb-revise-input",
-						value: instruction,
-						rows: 6,
-						autoFocus: true,
-						placeholder: t("revisePlaceholder"),
-						disabled: phase === "generating",
-						onChange: (event) => setInstruction(event.target.value),
-						onKeyDown: (event) => {
-							if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-								event.preventDefault();
-								void generate();
-							}
-						},
-					}),
-					error ? h("div", { className: "kb-banner" }, error) : null,
-					phase === "generating"
-						? h(
-								"div",
-								{ className: "kb-loading" },
-								h("span", { className: "kb-spinner" }),
-								t("reviseGenerating")
-						  )
-						: h("div", { className: "kb-revise-hint" }, t("reviseHint"))
-				);
-			}
 
 			const modelValue = assistantKey(assistant);
 			const modelGroups = [];
@@ -2593,7 +2373,7 @@ window.__ModuleLoader__.load({
 					className: "kb-model-select",
 					"aria-label": t("model"),
 					value: modelValue,
-					disabled: phase === "generating" || !modelGroups.length,
+					disabled: busy || !modelGroups.length,
 					title: assistantLabel || (assistant ? assistant.model : ""),
 					onChange: (event) => {
 						const value = String(event.target.value);
@@ -2609,109 +2389,92 @@ window.__ModuleLoader__.load({
 					: h("option", { value: "" }, t("modelLoading"))
 			);
 
-			const footer = [];
-			if (sessionId) footer.push(h(SessionLink, { key: "session", sessionId, t, openSession }));
-			if (phase === "input" || phase === "error") {
-				footer.push(
-					h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: requestClose }, t("cancel")),
-					h("span", { key: "grow", className: "kb-grow" }),
-					h("span", { key: "model-label", className: "kb-model-label" }, t("model")),
-					modelSelect,
-					h(
-						"button",
-						{
-							key: "generate",
-							type: "button",
-							className: "kb-btn kb-btn-primary",
-							disabled: !instruction.trim(),
-							onClick: () => void generate(),
-						},
-						t("reviseGenerate")
-					)
-				);
-			} else if (phase === "generating") {
-				footer.push(
-					h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: requestClose }, t("cancel")),
-					h("span", { key: "grow", className: "kb-grow" }),
-					h("button", { key: "busy", type: "button", className: "kb-btn", disabled: true }, t("reviseGenerating"))
-				);
-			} else if (phase === "preview") {
-				footer.push(
-					h(
-						"button",
-						{
-							key: "back",
-							type: "button",
-							className: "kb-btn",
-							onClick: () => {
-								setError("");
-								setPhase("input");
-							},
-						},
-						t("reviseBack")
-					),
-					h("span", { key: "grow", className: "kb-grow" }),
-					h(
-						"button",
-						{
-							key: "commit",
-							type: "button",
-							className: "kb-btn kb-btn-primary",
-							disabled: !diffUsable,
-							title: diffUsable ? confirmLabel : t("reviseDiffBlocked"),
-							onClick: () => void commit(),
-						},
-						confirmLabel
-					)
-				);
-			} else if (phase === "committing") {
-				footer.push(
-					h("span", { key: "grow", className: "kb-grow" }),
-					h("button", { key: "busy", type: "button", className: "kb-btn", disabled: true }, busyLabel)
-				);
-			} else {
-				footer.push(
-					h("span", { key: "grow", className: "kb-grow" }),
-					h("button", { key: "done", type: "button", className: "kb-btn kb-btn-primary", onClick: onClose }, t("reviseDone"))
-				);
-			}
+			const body = h(
+				"div",
+				{ className: "kb-revise-form" },
+				selection
+					? h(
+							"div",
+							{ className: "kb-revise-selection-wrap" },
+							h("div", { className: "kb-revise-selection-label" }, t("reviseSelectionLabel")),
+							h("blockquote", { className: "kb-explain-quote kb-revise-selection" }, selection)
+					  )
+					: null,
+				h("textarea", {
+					className: "kb-revise-input",
+					value: instruction,
+					rows: 6,
+					autoFocus: true,
+					placeholder: t("revisePlaceholder"),
+					disabled: busy,
+					onChange: (event) => setInstruction(event.target.value),
+					onKeyDown: (event) => {
+						if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+							event.preventDefault();
+							void start();
+						}
+					},
+				}),
+				error ? h("div", { className: "kb-banner" }, error) : null,
+				busy
+					? h("div", { className: "kb-loading" }, h("span", { className: "kb-spinner" }), t("reviseStarting"))
+					: h("div", { className: "kb-revise-hint" }, t("reviseHintSession"))
+			);
+
+			const footer = [
+				h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: close, disabled: busy }, t("cancel")),
+				h("span", { key: "grow", className: "kb-grow" }),
+				h("span", { key: "model-label", className: "kb-model-label" }, t("model")),
+				modelSelect,
+				h(
+					"button",
+					{
+						key: "start",
+						type: "button",
+						className: "kb-btn kb-btn-primary",
+						disabled: busy || !instruction.trim(),
+						onClick: () => void start(),
+					},
+					busy ? t("reviseStarting") : t("reviseStart")
+				),
+			];
 
 			return h(
 				KbDialog,
-				{ title: t("reviseTitle"), glyph: "✎", t, onClose: requestClose, footer, closeDisabled: phase === "committing" },
+				{ title: t("reviseTitle"), glyph: "✎", t, onClose: close, footer, closeDisabled: busy },
 				body
 			);
 		}
 
+		/**
+		 * Ask what to write, then hand the new document to a fresh Session. The
+		 * agent picks the filename and title while working, so there is nothing
+		 * to show here beyond the hand-off.
+		 */
 		function NewDocumentDialog(props) {
-			const { t, rootPath, assistant, modelCatalog, assistantLabel, onClose, onCreated } = props;
+			const { t, rootPath, assistant, modelCatalog, assistantLabel, onClose, openSession } = props;
 			const [prompt, setPrompt] = useState("");
-			const [phase, setPhase] = useState("input");
+			const [busy, setBusy] = useState(false);
 			const [error, setError] = useState("");
 			const [choice, setChoice] = useState(null);
-			const abortRef = useRef(null);
 			const aliveRef = useRef(true);
 
 			useEffect(() => {
 				aliveRef.current = true;
 				return () => {
 					aliveRef.current = false;
-					if (abortRef.current) abortRef.current.abort();
 				};
 			}, []);
 
 			const close = () => {
-				if (abortRef.current) abortRef.current.abort();
-				onClose();
+				if (!busy) onClose();
 			};
 
-			const generate = async () => {
+			const start = async () => {
 				const text = prompt.trim();
-				if (!text || phase === "generating") return;
-				setPhase("generating");
+				if (!text || busy) return;
+				setBusy(true);
 				setError("");
-				const controller = new AbortController();
-				abortRef.current = controller;
 				try {
 					const out = await api("/document", {
 						method: "POST",
@@ -2721,17 +2484,14 @@ window.__ModuleLoader__.load({
 							provider: choice ? choice.provider : assistant ? assistant.provider : "",
 							model: choice ? choice.model : assistant ? assistant.model : "",
 						},
-						signal: controller.signal,
 					});
 					if (!aliveRef.current) return;
-					abortRef.current = null;
-					onCreated(out);
+					if (openSession && out && out.sessionId) openSession(out.sessionId);
+					onClose();
 				} catch (e) {
-					if (e && e.name === "AbortError") return;
-					if (aliveRef.current) {
-						setError(e && e.message ? e.message : String(e));
-						setPhase("input");
-					}
+					if (!aliveRef.current) return;
+					setError(e && e.message ? e.message : String(e));
+					setBusy(false);
 				}
 			};
 
@@ -2757,7 +2517,7 @@ window.__ModuleLoader__.load({
 					className: "kb-model-select",
 					"aria-label": t("model"),
 					value: modelValue,
-					disabled: phase === "generating",
+					disabled: busy,
 					onChange: (event) => {
 						const value = String(event.target.value);
 						const cut = value.indexOf("|");
@@ -2785,10 +2545,10 @@ window.__ModuleLoader__.load({
 					autoFocus: true,
 					value: prompt,
 					placeholder: t("newDocPromptPlaceholder"),
-					disabled: phase === "generating",
+					disabled: busy,
 					onChange: (event) => setPrompt(event.target.value),
 				}),
-				h("div", { className: "kb-newdoc-hint" }, t("newDocHint")),
+				h("div", { className: "kb-newdoc-hint" }, t("newDocHintSession")),
 				h(
 					"details",
 					{ className: "kb-newdoc-model" },
@@ -2796,18 +2556,13 @@ window.__ModuleLoader__.load({
 					modelSelect
 				),
 				error ? h("div", { className: "kb-banner" }, error) : null,
-				phase === "generating"
-					? h(
-							"div",
-							{ className: "kb-loading" },
-							h("span", { className: "kb-spinner" }),
-							t("generatingDoc")
-					  )
+				busy
+					? h("div", { className: "kb-loading" }, h("span", { className: "kb-spinner" }), t("newDocStarting"))
 					: null
 			);
 
 			const footer = [
-				h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: close }, t("cancel")),
+				h("button", { key: "cancel", type: "button", className: "kb-btn", onClick: close, disabled: busy }, t("cancel")),
 				h("span", { key: "grow", className: "kb-grow" }),
 				h(
 					"button",
@@ -2815,16 +2570,16 @@ window.__ModuleLoader__.load({
 						key: "create",
 						type: "button",
 						className: "kb-btn kb-btn-primary",
-						disabled: phase === "generating" || !prompt.trim(),
-						onClick: () => void generate(),
+						disabled: busy || !prompt.trim(),
+						onClick: () => void start(),
 					},
-					t("generateAndCreate")
+					busy ? t("newDocStarting") : t("newDocStart")
 				),
 			];
 
 			return h(
 				KbDialog,
-				{ title: t("newDocument"), glyph: "📄", t, onClose: close, footer, className: "kb-newdoc-modal" },
+				{ title: t("newDocument"), glyph: "📄", t, onClose: close, footer, className: "kb-newdoc-modal", closeDisabled: busy },
 				body
 			);
 		}
@@ -3420,16 +3175,6 @@ window.__ModuleLoader__.load({
 				};
 			}, [ctxMenu]);
 
-			const handleCommitted = useCallback(
-				async (body) => {
-					const hash = body && body.commit ? String(body.commit).slice(0, 7) : "";
-					await refreshAll();
-					if (body && body.pendingCommit) setSyncNotice(t("revisePendingCommit"));
-					else setSyncNotice(hash ? t("reviseCommitted") + " " + hash : t("reviseUpdated"));
-				},
-				[refreshAll, t]
-			);
-
 			// The scroll spy writes the same state the nav writes, so both have to
 			// agree on the current block without waiting for a render.
 			const blockRef = useRef(-1);
@@ -3714,15 +3459,6 @@ window.__ModuleLoader__.load({
 					await loadFile(filePath, false);
 				},
 				[loadFile]
-			);
-
-			const openCreatedDocument = useCallback(
-				async (out) => {
-					setNewDocOpen(false);
-					await refreshAll();
-					await loadFile(out.path, false);
-				},
-				[refreshAll, loadFile]
 			);
 
 			// HTML renders the tutorial's own tag syntax; Markdown hides those tags
@@ -4310,7 +4046,7 @@ window.__ModuleLoader__.load({
 							modelCatalog,
 							assistantLabel,
 							onClose: () => setNewDocOpen(false),
-							onCreated: openCreatedDocument,
+							openSession,
 					  })
 					: null,
 				reviseOpen && doc
@@ -4325,7 +4061,6 @@ window.__ModuleLoader__.load({
 							openSession,
 							onAssistantChange: chooseAssistant,
 							onClose: () => setReviseOpen(false),
-							onCommitted: handleCommitted,
 					  })
 					: null,
 				pickerOpen
@@ -4511,43 +4246,19 @@ window.__ModuleLoader__.load({
 				revise: "修订",
 				reviseSelectionLabel: "选中文字",
 				reviseTitle: "修订文档",
-				reviseHint: "按你的要求修改这篇文档；确认后提交到仓库",
-				reviseHintPending:
-					"按你的要求修改这篇文档；改动写入本地 main，由你用右上角提交按钮推送",
+				reviseHint: "开一个会话，让模型按文档站规则改这篇文档",
+				reviseHintPending: "开一个会话；改动落在本地 main，提交按仓库流程走",
 				revisePlaceholder: "例如：把开头结论改得更直接；补一段关于缓存失效的说明…",
-				reviseGenerate: "生成修订",
-				reviseGenerating: "模型正在按文档站规则修订…",
-				revisePreview: "变更预览",
-				reviseNoDiff: "没有可显示的 diff。",
-				revisePlanRepo: "将基于 {base} 创建新分支，提交并推送后尝试远端合并。",
-				revisePlanPending:
-					"改动写入本地 {base}，不会自动提交；点右上角提交按钮后 rebase 并推送。",
-				revisePlanLocal: "将写入本地目录；如果目录是 git 仓库则提交。",
-				reviseBack: "返回修改",
-				reviseConfirm: "确认提交",
-				reviseWriteLocal: "写入本地",
-				reviseCommitting: "正在提交…",
-				reviseWriting: "正在写入…",
-				revisePendingCommit: "已写入本地 main，点右上角提交按钮推送",
-				reviseCommitted: "已提交",
-				reviseUpdated: "已更新",
-				reviseBranch: "分支",
-				revisePushed: "已推送",
-				revisePushPending: "未推送",
-				reviseMerge: "远端合并",
-				reviseMerged: "已合并",
-				reviseNotMerged: "未合并",
-				reviseNotCommitted: "未提交",
-				reviseDiffError: "无法生成 diff：",
-				reviseDiffMissing: "没有可显示的 diff，提交已禁用。请重新生成修订稿。",
-				reviseDiffTruncated: "diff 太长已截断，无法完整预览；请缩小修订范围后重新生成。",
-				reviseDiffBlocked: "需要完整 diff 才能提交",
-				reviseDone: "完成",
+				reviseStart: "开始修订",
+				reviseStarting: "正在打开会话…",
+				reviseHintSession:
+					"这次修订在新会话里做：它自己读文档站规则和文档库 AGENTS，改文件、跑校验、提交；跳过去就能看到它的每一步。",
 				newDocument: "新建文档",
-				generatingDoc: "正在读取 Skill 和 README 并生成…",
-				generateAndCreate: "生成并创建",
+				newDocStart: "在会话里新建",
+				newDocStarting: "正在打开会话…",
 				newDocPromptPlaceholder: "描述你想写的文档，例如：写一篇 Cordis 插件开发入门，面向第一次接触的开发者…",
-				newDocHint: "AI 会生成文件名和标题；会读取插件 Skill 和文档库 README。",
+				newDocHintSession:
+					"这次新建在新会话里做：它自己读文档站规则和文档库 AGENTS，定文件名、写内容、跑校验、提交；跳过去就能看到。",
 				modelOptional: "模型（可选）",
 				followCurrentModel: "跟随当前模型（默认）",
 				workButton: "工作",
@@ -4731,43 +4442,19 @@ window.__ModuleLoader__.load({
 				revise: "Revise",
 				reviseSelectionLabel: "Selected text",
 				reviseTitle: "Revise document",
-				reviseHint: "Tell the model what to change; confirm to commit it to the repository",
-				reviseHintPending:
-					"Tell the model what to change; edits land in local main and you push them with the header commit button",
+				reviseHint: "Open a Session and let the model revise this document",
+				reviseHintPending: "Open a Session; edits land in local main and the repository rules decide the commit",
 				revisePlaceholder: "e.g. make the opening conclusion more direct; add a note about cache invalidation…",
-				reviseGenerate: "Generate revision",
-				reviseGenerating: "The model is revising under the documentation rules…",
-				revisePreview: "Change preview",
-				reviseNoDiff: "No diff is available.",
-				revisePlanRepo: "Create a new branch from {base}, commit, push, then try to merge remotely.",
-				revisePlanPending:
-					"Write to local {base} without committing; the header commit button rebases and pushes.",
-				revisePlanLocal: "Write to the local folder; commit when it is a git repository.",
-				reviseBack: "Back",
-				reviseConfirm: "Commit revision",
-				reviseWriteLocal: "Write locally",
-				reviseCommitting: "Committing…",
-				reviseWriting: "Writing…",
-				revisePendingCommit: "Written to local main; press the header commit button to push",
-				reviseCommitted: "Committed",
-				reviseUpdated: "Updated",
-				reviseBranch: "Branch",
-				revisePushed: "Pushed",
-				revisePushPending: "Not pushed",
-				reviseMerge: "Remote merge",
-				reviseMerged: "merged",
-				reviseNotMerged: "not merged",
-				reviseNotCommitted: "not committed",
-				reviseDiffError: "Could not build a diff: ",
-				reviseDiffMissing: "There is no visible diff, so commit is disabled. Generate the revision again.",
-				reviseDiffTruncated: "The diff is too long and was truncated; narrow the revision and generate again.",
-				reviseDiffBlocked: "A complete diff is required to commit",
-				reviseDone: "Done",
+				reviseStart: "Start revision",
+				reviseStarting: "Opening a Session…",
+				reviseHintSession:
+					"This revision runs in a new Session: it loads the doc-site rules and the library's AGENTS, edits files, validates and commits. You land there and can watch it work.",
 				newDocument: "New document",
-				generatingDoc: "Reading the Skill and README, then writing…",
-				generateAndCreate: "Generate and create",
+				newDocStart: "Start in a Session",
+				newDocStarting: "Opening a Session…",
 				newDocPromptPlaceholder: "Describe the document you want, e.g. a Cordis plugin tutorial for first-time developers…",
-				newDocHint: "AI picks the filename and title, and reads the plugin Skill and the document root README.",
+				newDocHintSession:
+					"This runs in a new Session: it loads the doc-site rules and the library's AGENTS, picks the filename, writes, validates and commits. You land there and can watch it work.",
 				modelOptional: "Model (optional)",
 				followCurrentModel: "Follow the current model (default)",
 				workButton: "Work",

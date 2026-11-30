@@ -1,6 +1,8 @@
 # 更新已发布仓库：分支、PR 与多会话并发
 
-适用于把文档站里的改动写回 GitHub 仓库（知识库、文档站仓库都算）。
+适用于在文档站发起的会话里，把改动写回 GitHub 仓库（知识库、文档站仓库都算）。
+**这些步骤由会话自己执行**：文档站只负责开会话、把写入方式告诉你，不再代替你改文件或提交
+（Deploy Key 模式的页面提交按钮是唯一的例外）。
 
 **更新方式由认证方式决定，两种模式不能混着用：**
 
@@ -55,7 +57,9 @@ gh api --method POST repos/<owner>/<repo>/pulls \
   -f title="docs(resources): ..." -f head="$TOPIC" -f base="$BASE" -f body="..."
 gh api --method PUT repos/<owner>/<repo>/pulls/<number>/merge -f merge_method=merge
 
-# 5. 回到共享克隆的默认分支并清理
+# 5. 回到共享克隆的默认分支并清理（不清理会导致插件停止跟随远端）
+git -C "$SHARED" worktree remove --force "$WT"
+git -C "$SHARED" branch -D "$TOPIC"
 git -C "$SHARED" fetch --depth 1 origin "$BASE"
 git -C "$SHARED" reset --hard FETCH_HEAD
 git -C "$SHARED" worktree remove "$WT"

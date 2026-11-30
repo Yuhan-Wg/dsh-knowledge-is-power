@@ -454,14 +454,6 @@
 }
 .kb-work-when { margin-left: auto; flex: none; }
 
-/* The dialog's way back to the Session that produced the draft. */
-.kb-session-link {
-  display: inline-flex; align-items: center; height: 28px; padding: 0 10px;
-  border-radius: var(--radius-sm); cursor: pointer;
-  border: 1px solid var(--accent-line); background: var(--accent-dim);
-  color: var(--accent-2); font-family: inherit; font-size: 12.5px;
-}
-.kb-session-link:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
 
 /* ---------------- picker ---------------- */
 .kb-scrim {
@@ -1110,9 +1102,7 @@
 }
 
 .kb-explain,
-.kb-revise-form,
-.kb-revise-preview,
-.kb-revise-result {
+.kb-revise-form {
   padding: 16px 18px;
   overflow-y: auto;
   min-height: 0;
@@ -1345,106 +1335,6 @@
   color: var(--fg-2);
   font-size: 12px;
   line-height: 1.7;
-}
-.kb-revise-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.kb-revise-plan {
-  padding: 8px 11px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-dim);
-  color: var(--fg-1);
-  font-size: 12.5px;
-  line-height: 1.6;
-}
-.kb-revise-stats {
-  display: flex;
-  gap: 10px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-.kb-revise-add { color: var(--ok); }
-.kb-revise-del { color: var(--danger); }
-.kb-revise-empty {
-  padding: 22px 0;
-  color: var(--fg-2);
-  font-size: 13px;
-}
-.kb-diff {
-  max-height: 42vh;
-  overflow: auto;
-  padding: 8px 0;
-  border: 1px solid var(--bg-4);
-  border-radius: var(--radius-sm);
-  background: var(--bg-2);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.6;
-}
-.kb-diff-line {
-  padding: 0 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.kb-diff-line[data-kind="add"] {
-  background: var(--ok-dim);
-  color: var(--ok);
-}
-.kb-diff-line[data-kind="del"] {
-  background: var(--danger-dim);
-  color: var(--danger);
-}
-.kb-diff-line[data-kind="hunk"] {
-  background: var(--accent-dim);
-  color: var(--accent-2);
-}
-.kb-diff-line[data-kind="meta"] { color: var(--fg-3); }
-.kb-diff-more {
-  padding: 4px 12px;
-  color: var(--fg-3);
-}
-.kb-revise-result {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  color: var(--fg-1);
-  font-size: 13.5px;
-  line-height: 1.7;
-}
-.kb-revise-link {
-  color: var(--accent-2);
-  font-size: 12px;
-  word-break: break-all;
-}
-
-
-/* The settings-page .kb-btn rule later in this file has the same specificity
-   and used to repaint .kb-btn-primary as a secondary button. Restate it with
-   higher specificity so the primary action stays visually primary. */
-.kb-btn.kb-btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-  font-weight: 600;
-}
-.kb-btn.kb-btn-primary:hover:not([disabled]) {
-  color: #fff;
-  background: var(--accent-2);
-  border-color: var(--accent-2);
-}
-
-.kb-revise-result > div[data-kind="ok"] { color: var(--ok); }
-.kb-revise-result > div[data-kind="warn"] { color: var(--warn); }
-.kb-revise-result > div[data-kind="error"] { color: var(--danger); }
-.kb-revise-warning {
-  padding: 8px 11px;
-  border-radius: var(--radius-sm);
-  background: var(--warn-dim);
-  color: var(--warn);
-  font-size: 12.5px;
-  line-height: 1.6;
 }
 
 @media (max-width: 980px) {

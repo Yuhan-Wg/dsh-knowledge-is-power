@@ -69,8 +69,8 @@ const LAST_CHECK_PATH = join(DATA_DIR, 'last-check.json')
 // the panel's work drawer reads, so the work survives leaving the page.
 const JOBS_PATH = join(DATA_DIR, 'work.json')
 const MAX_JOBS = 200
-const JOB_TIMEOUT_MS = 15 * 60 * 1000
-const JOB_POLL_MS = 400
+// A dispatched Session that never settles is reported instead of waiting forever.
+const WORK_TIMEOUT_MS = 30 * 60 * 1000
 const AUTH_MODES = ['token', 'deploy-key', 'none']
 const DEFAULT_AUTH = 'token'
 const API_BASE = 'https://api.github.com'
@@ -81,46 +81,13 @@ const MODES = ['local', 'repo']
 const LEGACY_MODES = new Set(['public', 'private'])
 const GIT_TIMEOUT = 240000
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
-const MAX_SKILL_CHARS = 40000
 const MAIN_BRANCH = 'main'
-const MAX_README_CHARS = 16000
 
 /* ---------------------------------------------------------------- AI helpers */
 
 const MAX_REVISE_BYTES = 1024 * 1024
 const MAX_EXPLAIN_SELECTION = 8000
 const MAX_EXPLAIN_CONTEXT = 12000
-const PROPOSAL_TTL = 30 * 60 * 1000
-const MAX_DIFF_CHARS = 240000
-
-/** The six fields a knowledge-card frontmatter may carry. */
-const FRONTMATTER_FIELDS = ['title', 'tags', 'created', 'updated', 'scope', 'genre']
-
-/** Rules shared by every revision request. Deliberately concrete. */
-const DOC_SITE_RULES = [
-  '你是文档站的知识库编辑，负责按用户要求修订一篇 Markdown 文档。',
-  '',
-  '必须遵守的文档站规则：',
-  '1. 只输出完整修订后的文档，前后分别用 <<<DOC>>> 和 <<<END>>> 包住；不要输出解释、前言或代码围栏。',
-  '2. 如果原文有 frontmatter，只能保留 title、tags、created、updated、scope、genre 六个字段，字段集合不能变；updated 改成今天，其余字段除非用户明确要求否则逐字保留。原文没有 frontmatter 就不要新增。',
-  '3. 正文用 `#` 分章、`##` 分节；不要无故改标题层级、章节顺序和已有锚点。',
-  '4. 保留 hero、stats、toc、callout、collapse、quiz、figure、cards、answer 等自定义标签及其属性，不要把标签改写成普通段落。',
-  '5. 保留代码块、命令、文件路径、数字、链接和引用原文；不要用概括替换具体信息。',
-  '6. 只改用户要求改的部分，其余内容逐字保留；不新增原文没有依据的论断，不写「修改记录」「变更记录」或总结段。',
-  '7. 保持原文语言与客观语气；不要加作者署名、日期签名或 AI 声明。',
-].join('\n')
-
-function todayIso() {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date())
-  } catch {
-    return new Date().toISOString().slice(0, 10)
-  }
-}
 
 /** Locate the first frontmatter block and list its top-level keys. */
 function frontmatterBlock(text) {
@@ -134,49 +101,29 @@ function frontmatterBlock(text) {
   return { raw: match[0], body: match[1], keys, end: match[0].length }
 }
 
-/** Read the document out of the model's fenced reply. */
-function extractDocument(reply) {
-  const text = String(reply || '').trim()
-  const open = text.indexOf('<<<DOC>>>')
-  const close = text.lastIndexOf('<<<END>>>')
-  if (open >= 0 && close > open) return text.slice(open + 9, close).trim()
-  // A model that ignored the sentinels often still wraps the file in a fence.
-  const fenced = /^```(?:markdown|md)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(text)
-  if (fenced) return fenced[1].trim()
-  return text
+/**
+ * Build one work order from paragraphs.
+ *
+ * Nothing about the document is pasted in: the Session loads the rules itself,
+ * starting from the doc site's guide, which points at the plugin's Skills and
+ * then at the document library's AGENTS.md.
+ */
+function workOrder(paragraphs, writeMode) {
+  const parts = paragraphs.filter((text) => typeof text === 'string' && text.trim())
+  if (writeMode) parts.push('这次仓库的写入方式：' + writeMode)
+  parts.push('开始前先读文档站的工作说明：' + join(PLUGIN_ROOT, '.agents', 'AGENTS.md'))
+  parts.push('它会让你加载插件自带的写作 Skill 和这个文档库自己的 AGENTS.md；frontmatter、章节层级、组件语法、校验与提交方式都以那里为准。')
+  parts.push('不要向我复述规则，也不要先征求确认：直接开始干活。结束时用两三句话说明改了哪些文件，以及校验、提交 / PR 的结果。')
+  return parts.join('\n\n')
 }
 
-/** Reject an incomplete or rule-breaking draft before it can reach disk. */
-function validateRevision(before, after) {
-  const previous = frontmatterBlock(before)
-  const next = frontmatterBlock(after)
-  if (previous && !next) throw new Error('修订结果缺少 frontmatter')
-  if (!previous && next) throw new Error('修订结果新增了原文没有的 frontmatter')
-  if (previous && next) {
-    const allowed = new Set(FRONTMATTER_FIELDS)
-    for (const key of next.keys) {
-      if (!allowed.has(key)) throw new Error(`修订结果出现了 frontmatter 不该有的字段：${key}`)
-    }
-    if (next.keys.length !== previous.keys.length || previous.keys.some((key) => !next.keys.includes(key))) {
-      throw new Error('修订结果改变了 frontmatter 的字段集合')
-    }
-  }
-  if (/^##\s*(修改记录|变更记录)\s*$/m.test(after)) throw new Error('修订结果出现了「修改记录」章节')
-  const beforeChapters = (before.match(/^#\s+\S/gm) || []).length
-  const afterChapters = (after.match(/^#\s+\S/gm) || []).length
-  if (beforeChapters > 0 && afterChapters === 0) throw new Error('修订结果丢失了全部 # 章节标题')
-  if (!after.trim()) throw new Error('修订结果是空的')
-  return after
-}
-
-/** Stamp `updated` inside the first frontmatter block, if it has one. */
-function stampUpdated(text) {
-  const block = frontmatterBlock(text)
-  if (!block) return text
-  const body = /^updated:\s*.*$/m.test(block.body)
-    ? block.body.replace(/^updated:\s*.*$/m, `updated: ${todayIso()}`)
-    : block.body
-  return `---\n${body}\n---\n` + text.slice(block.end)
+/** How this document source expects the work to be committed. */
+function writeModeNote(root) {
+  if (!root) return ''
+  if (root.mode === 'local') return '本地目录，直接改文件；目录是 git 仓库时按文档库 AGENTS 决定要不要提交。'
+  if (root.auth === 'deploy-key') return 'Deploy Key 模式，只改本地 main，不要 git commit、不要 push；用户会点文档站右上角的提交按钮推送。'
+  if (root.auth === 'token') return 'Access Token 模式，按文档库的分支 + PR 流程提交、推送并合并，不要直接推 main。'
+  return '只读模式，不要写入。'
 }
 
 /** A short human label for one document: frontmatter title, first heading, then the filename. */
@@ -191,117 +138,6 @@ function documentLabel(text, fallback) {
   const head = /^#\s+(.+)$/m.exec(value)
   if (head) return head[1].trim().slice(0, 80) || fallback
   return fallback
-}
-
-function lineStats(diff) {
-  let added = 0
-  let removed = 0
-  for (const line of String(diff || '').split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) continue
-    if (line.startsWith('+')) added += 1
-    else if (line.startsWith('-')) removed += 1
-  }
-  return { added, removed }
-}
-
-/** A single path component that cannot escape the directory. */
-function safeEntryName(value, stripMarkdown) {
-  let name = String(value || '').trim()
-  if (stripMarkdown) name = name.replace(/\.md$/i, '')
-  if (!name || name === '.' || name === '..') return ''
-  if (name.length > 80 || name.startsWith('.') || /[\\/]/.test(name)) return ''
-  return name
-}
-
-/** The writing skill shipped with the plugin, if the package contains it. */
-async function readSkillBundle() {
-  const roots = [
-    join(PLUGIN_ROOT, '.agents', 'skills', 'doc-vault-markdown'),
-    join(PLUGIN_ROOT, 'skill', 'doc-vault-markdown'),
-    join(PLUGIN_ROOT, 'skill'),
-  ]
-  for (const dir of roots) {
-    try {
-      await fs.stat(join(dir, 'SKILL.md'))
-    } catch {
-      continue
-    }
-    const parts = []
-    const add = async (file, label) => {
-      try {
-        const text = await fs.readFile(file, 'utf8')
-        if (text.trim()) parts.push(`### ${label}\n${text}`)
-      } catch {
-        /* an incomplete skill is still usable */
-      }
-    }
-    await add(join(dir, 'SKILL.md'), 'SKILL.md')
-    for (const sub of ['templates', 'references']) {
-      try {
-        for (const name of await fs.readdir(join(dir, sub))) {
-          if (/\.md$/i.test(name)) await add(join(dir, sub, name), sub + '/' + name)
-        }
-      } catch {
-        /* optional subdirectory */
-      }
-    }
-    return parts.join('\n\n').slice(0, MAX_SKILL_CHARS)
-  }
-  return ''
-}
-
-/** The doc library's own README, when present. */
-async function readRootReadme(rootPath) {
-  try {
-    const text = await fs.readFile(join(rootPath, 'README.md'), 'utf8')
-    return text.slice(0, MAX_README_CHARS)
-  } catch {
-    return ''
-  }
-}
-
-/** Reject a generated file that is obviously not a Markdown document. */
-function validateNewDocument(text) {
-  const value = String(text || '').trim()
-  if (!value) throw new Error('生成的文档是空的')
-  if (value.startsWith('---')) {
-    const end = value.indexOf('\n---', 3)
-    if (end < 0) throw new Error('生成的文档 frontmatter 没有闭合')
-  }
-  if (!/^#\s+\S/m.test(value)) throw new Error('生成的文档缺少 # 章节标题')
-  return value
-}
-
-/** Read the filename/title metadata the model puts before the document. */
-function parseNewDocumentReply(reply) {
-  const text = String(reply || '').trim()
-  const metaStart = text.indexOf('<<<META>>>')
-  const docStart = text.indexOf('<<<DOC>>>')
-  const docEnd = text.lastIndexOf('<<<END>>>')
-  let meta = ''
-  if (metaStart >= 0) {
-    meta = text.slice(metaStart + 10, docStart > metaStart ? docStart : text.length)
-  }
-  const nameMatch = /^\s*name:\s*(.+)$/mi.exec(meta)
-  const titleMatch = /^\s*title:\s*(.+)$/mi.exec(meta)
-  const content = docStart >= 0 && docEnd > docStart
-    ? text.slice(docStart + 9, docEnd).trim()
-    : extractDocument(text)
-  return {
-    name: nameMatch ? nameMatch[1].trim().replace(/\.md$/i, '') : '',
-    title: titleMatch ? titleMatch[1].trim() : '',
-    content,
-  }
-}
-
-/** Keep an AI-chosen filename safe and kebab-case; fall back to the title. */
-function slugifyDocName(value, title) {
-  const ascii = (text) => String(text || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
-  return ascii(value) || ascii(title) || 'doc-' + Date.now().toString(36)
 }
 
 /** Accept only GitHub HTTPS or SSH remotes, and derive a stable local slug. */
@@ -775,7 +611,6 @@ export function apply(ctx, initialConfig) {
     scannedAt: 0,
     scanning: false,
     syncing: false,
-    revising: false,
     committing: false,
     root: null,
     files: [],
@@ -787,9 +622,6 @@ export function apply(ctx, initialConfig) {
     lastPoll: null,
     head: null,
   }
-
-  /** Drafts waiting for the user to confirm; never written until then. */
-  const proposals = new Map()
 
   /* ------------------------------------------------- doc-site work sessions */
 
@@ -875,15 +707,31 @@ export function apply(ctx, initialConfig) {
     }
   }
 
+  /** Put one Session in the Workspace that owns its directory, so the sidebar lists it. */
+  async function joinWorkspace(sessionId, cwd) {
+    try {
+      const spaces = ctx.get('workspaceRegistry')
+      if (!spaces || typeof spaces.resolveByPath !== 'function') return
+      let space = await spaces.resolveByPath(cwd)
+      if (!space && typeof spaces.create === 'function') space = await spaces.create(cwd)
+      if (space && typeof space.attachSession === 'function') await space.attachSession(sessionId)
+    } catch (error) {
+      console.warn('[doc-vault] 会话没有加入工作区：', error && error.message)
+    }
+  }
+
   /**
-   * Create one Session under the document root and drive it as a single
-   * writing turn. Its tools are denied: the draft has to come back as text, so
-   * the diff/confirm flow stays the only thing that writes.
+   * Create the Session a piece of document-site work runs in.
+   *
+   * The work itself happens in that conversation: the agent reads the writing
+   * rules, edits the files and commits them. This function only creates the
+   * Session, names it, puts it in the sidebar's Workspace, applies the dialog's
+   * model choice and posts the very first message.
    */
   async function openWorkSession(options) {
     const controller = ctx.get('sessionController')
     if (!controller || typeof controller.create !== 'function') {
-      throw new Error('当前 profile 没有会话服务，无法在会话里写作')
+      throw new Error('当前 profile 没有会话服务，无法在会话里工作')
     }
     const sessionId = 'session-' + randomUUID()
     await controller.create({ sessionId, cwd: options.cwd })
@@ -895,42 +743,13 @@ export function apply(ctx, initialConfig) {
     const agent = resolved.agent
     const session = agent.session
 
-    // One model answer, no tool use: the panel still owns every write.
-    try {
-      const tools = ctx.get('tools')
-      const names = tools && typeof tools.definitions === 'function'
-        ? tools.definitions().map((entry) => entry && entry.name).filter(Boolean)
-        : []
-      if (names.length && agent.ctx && agent.ctx.tools && typeof agent.ctx.tools.restrict === 'function') {
-        agent.ctx.tools.restrict({ deny: names })
-      }
-    } catch (error) {
-      console.warn('[doc-vault] 会话工具没有限制：', error && error.message)
-    }
-
     nameSession(session, options.title)
+    await joinWorkspace(sessionId, options.cwd)
 
-    // The left sidebar groups Sessions by Workspace; the document root gets one
-    // the first time work runs there.
-    try {
-      const spaces = ctx.get('workspaceRegistry')
-      if (spaces && typeof spaces.resolveByPath === 'function') {
-        let space = await spaces.resolveByPath(options.cwd)
-        if (!space && typeof spaces.create === 'function') space = await spaces.create(options.cwd)
-        if (space && typeof space.attachSession === 'function') await space.attachSession(sessionId)
-      }
-    } catch (error) {
-      console.warn('[doc-vault] 会话没有加入工作区：', error && error.message)
-    }
-
-    // The dialog's model picker applies to this Session only; the output cap
-    // comes from the caller so a long document is not cut off at the default.
+    // The dialog's model picker applies to this Session only.
     try {
       if (options.provider && options.model && agent.model && typeof agent.model.select === 'function') {
         agent.model.select({ provider: options.provider, model: options.model })
-      }
-      if (options.maxTokens && agent.options) {
-        agent.options.maxTokens = Math.max(8000, Math.min(128000, Math.round(options.maxTokens)))
       }
     } catch (error) {
       console.warn('[doc-vault] 会话模型没有应用：', error && error.message)
@@ -939,14 +758,14 @@ export function apply(ctx, initialConfig) {
     return {
       sessionId,
       session,
-      /** Send one message and resolve with the whole answer, or reject with why not. */
-      async ask(text, timeoutMs) {
-        const wait = timeoutMs || JOB_TIMEOUT_MS
+      agent,
+      /** Post the work order and wait until the Host has it durably. */
+      async start(prompt) {
         const from = session.seq
         agent.followup({
           id: 'msg-' + randomUUID(),
           role: 'user',
-          content: [{ type: 'text', text }],
+          content: [{ type: 'text', text: prompt }],
           source: { kind: 'user' },
         })
         const store = ctx.get('sessions')
@@ -955,49 +774,68 @@ export function apply(ctx, initialConfig) {
         } catch {
           /* the log still appends; flush is only an early durability hint */
         }
-        const deadline = Date.now() + wait
-        while (Date.now() < deadline) {
-          await new Promise((done) => setTimeout(done, JOB_POLL_MS))
-          let answer = null
-          let ended = null
-          for (const event of session.snapshotEvents(from)) {
-            if (event.type === 'assistant/message') {
-              const blocks = (event.data && event.data.message && event.data.message.content) || []
-              // A step that only calls tools is not the answer yet.
-              if (!blocks.some((block) => block && block.type === 'tool-call')) answer = event
-            } else if (event.type === 'turn/end') {
-              ended = event
-            }
-          }
-          if (answer) {
-            if (answer.data.interrupted) throw new Error('模型输出被中断了，请重试')
-            return ((answer.data.message && answer.data.message.content) || [])
-              .filter((block) => block && block.type === 'text')
-              .map((block) => block.text)
-              .join('')
-          }
-          if (ended) {
-            const reason = (ended.data && ended.data.reason) || {}
-            if (reason.kind === 'max-tokens') throw new Error('模型输出达到长度上限，请把要求写短一些')
-            if (reason.kind === 'error') {
-              throw new Error('模型调用失败：' + ((reason.error && reason.error.message) || '未知错误'))
-            }
-            if (reason.kind === 'aborted') throw new Error('模型调用被中止了')
-            throw new Error('模型没有返回内容')
-          }
-        }
-        throw new Error('模型在新会话里超过 ' + Math.round(wait / 60000) + ' 分钟没有回应')
+        return from
       },
     }
   }
+
+  /** How one dispatched Session ended, read from the log it wrote. */
+  function workOutcome(work, fromSeq) {
+    let failure = ''
+    for (const event of work.session.snapshotEvents(fromSeq)) {
+      if (event.type !== 'turn/end') continue
+      const reason = (event.data && event.data.reason) || {}
+      if (reason.kind === 'error') failure = (reason.error && reason.error.message) || '模型调用失败'
+      else if (reason.kind === 'aborted') failure = '这次工作被中止了'
+      else if (reason.kind === 'max-tokens') failure = '模型输出达到长度上限'
+    }
+    return failure
+  }
+
+  /**
+   * Settle one job in the background: the page already got its Session id and
+   * has navigated away, so nothing here may throw into the HTTP handler.
+   */
+  function watchWork(job, work, fromSeq) {
+    const settle = (async () => {
+      let timedOut = false
+      await Promise.race([
+        work.agent.whenIdle(),
+        new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            timedOut = true
+            resolve()
+          }, WORK_TIMEOUT_MS)
+          if (timer.unref) timer.unref()
+        }),
+      ])
+      if (timedOut) {
+        await patchJob(job.id, { status: 'failed', error: '超过 ' + Math.round(WORK_TIMEOUT_MS / 60000) + ' 分钟没有结束' })
+        return
+      }
+      const failure = workOutcome(work, fromSeq)
+      await patchJob(job.id, failure ? { status: 'failed', error: failure } : { status: 'done' })
+      // The agent wrote files behind the panel's back; rescan so the open page
+      // and the commit button see them without a manual refresh.
+      try {
+        await scan()
+      } catch {
+        /* a failed rescan is not worth reporting against the job */
+      }
+    })().catch(async (error) => {
+      await patchJob(job.id, { status: 'failed', error: String((error && error.message) || error) })
+    })
+    void settle
+  }
+
+
+
 
   /** The drawer's data: newest first, and never the whole history. */
   async function handleJobs(res) {
     const list = await loadJobs()
     json(res, 200, { jobs: list.slice(0, 100) })
   }
-
-
 
   /** Clone the repository for a repository mode, or update an existing clone. */
   /**
@@ -1312,7 +1150,6 @@ export function apply(ctx, initialConfig) {
     if (!root || root.mode === 'local') {
       return { skipped: true, reason: root ? 'local' : 'no-source' }
     }
-    if (state.revising) return { skipped: true, reason: 'revising' }
     // A manual commit owns the work tree; a checkout under it would corrupt it.
     if (state.committing) return { skipped: true, reason: 'committing' }
 
@@ -1491,42 +1328,6 @@ export function apply(ctx, initialConfig) {
       // not belong to a chat session, so give them one stable synthetic id.
       sessionId: options.sessionId || 'doc-vault',
     })
-  }
-
-  /** Repository conventions that travel with the document, capped for prompt size. */
-  async function repoConventions(rootPath) {
-    try {
-      const text = await fs.readFile(join(rootPath, 'AGENTS.md'), 'utf8')
-      return text.slice(0, 12000)
-    } catch {
-      return ''
-    }
-  }
-
-  /** A unified diff of the draft, for the confirmation step. */
-  async function diffDocuments(before, after, rel) {
-    let dir = ''
-    try {
-      dir = await fs.mkdtemp(join(tmpdir(), 'doc-vault-revise-'))
-      await fs.writeFile(join(dir, 'before.md'), before, 'utf8')
-      await fs.writeFile(join(dir, 'after.md'), after, 'utf8')
-      const result = await probe(
-        'git',
-        ['diff', '--no-index', '--no-color', '--unified=3', '--', 'before.md', 'after.md'],
-        { cwd: dir, timeout: 30000, maxBuffer: 20 * 1024 * 1024 },
-      )
-      let text = String(result.stdout || '')
-      if (!text) return { text: '', truncated: false }
-      text = text.replace(/a\/before\.md/g, 'a/' + rel).replace(/b\/after\.md/g, 'b/' + rel)
-      if (text.length > MAX_DIFF_CHARS) {
-        return { text: text.slice(0, MAX_DIFF_CHARS) + '\n…（diff 太长，已截断）', truncated: true }
-      }
-      return { text, truncated: false }
-    } catch (error) {
-      return { text: '', truncated: false, error: error && error.message ? error.message : String(error) }
-    } finally {
-      if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => {})
-    }
   }
 
   /** Run the knowledge base's index builder when the source ships one. */
@@ -1809,7 +1610,7 @@ export function apply(ctx, initialConfig) {
       return json(res, 409, { error: 'Access Token 模式会在修订时自动提交并合并，无需手动提交' })
     }
     if (state.committing) return json(res, 409, { error: '提交正在进行中，请稍候' })
-    if (state.revising || state.syncing) {
+    if (state.syncing) {
       return json(res, 409, { error: '正在同步或修订，请稍后再提交' })
     }
     state.committing = true
@@ -1879,29 +1680,6 @@ export function apply(ctx, initialConfig) {
 
   function commitMessage(rel) {
     return (rel.startsWith('resources/') ? 'docs(resources): 修订 ' : 'docs: 修订 ') + rel
-  }
-
-  async function planPayload(root) {
-    if (root.mode === 'repo') {
-      const base = (state.head && state.head.branch) || 'main'
-      const channel = await gitChannel(root)
-      const missingToken = root.auth === 'token' && channel.name !== 'token'
-      const readOnly = root.auth === 'none'
-      return {
-        kind: 'repo',
-        base,
-        remote: root.name,
-        mode: readOnly ? 'readonly' : missingToken ? 'blocked' : channel.name === 'token' ? 'pr' : 'pending',
-        message: readOnly
-          ? '只读模式：不会写入仓库'
-          : missingToken
-          ? '还没有保存 Token：保存后才能提 PR；也可以切换为 Deploy Key 手动提交'
-          : channel.name === 'token'
-          ? `基于 ${base} 创建 feat 分支，提交并推送后通过 GitHub API 提 PR 并合并`
-          : `改动写入本地 ${base}，不自动提交；点右上角提交按钮后 rebase 并推送`,
-      }
-    }
-    return { kind: 'local', base: '', remote: '', message: '写入本地目录；如果目录是 git 仓库则提交' }
   }
 
   /** Branch, write, index, commit, push and merge one repository revision. */
@@ -2189,7 +1967,13 @@ export function apply(ctx, initialConfig) {
     }
   }
 
-  /** POST /revise — generate a draft, never touch disk yet. */
+  /**
+   * POST /revise — hand one revision to a fresh Session.
+   *
+   * Nothing is generated here any more: the page gets a Session id back and
+   * jumps to it, and the agent does the work in that conversation (read the
+   * rules, edit the file, validate, commit).
+   */
   async function handleRevise(req, res) {
     let body
     try {
@@ -2227,43 +2011,31 @@ export function apply(ctx, initialConfig) {
       return json(res, 404, { error: '文件不可读' })
     }
     if (stat.size > MAX_REVISE_BYTES) return json(res, 413, { error: '文档太大，暂不修订' })
-
     const before = (await fs.readFile(target, 'utf8')).replace(/\r\n?/g, '\n')
     if (!before.trim()) return json(res, 400, { error: '文档是空的' })
+
     const rel = relative(rootReal, target).split(sep).join('/')
-    const agents = await repoConventions(rootReal)
     const label = documentLabel(before, basename(target))
-    const rules = [
-      DOC_SITE_RULES,
-      '',
-      `今天日期：${todayIso()}。`,
-      agents ? '\n该文档仓库的协作约定（节选）：\n' + agents : '',
-      '',
-      '这一次工作由文档站发起：你的回复就是新文档的正文，文档站会预览差异，用户确认后才写入文件。',
-      '只输出一份完整文档，用 <<<DOC>>> 和 <<<END>>> 包住；不要调用任何工具，不要修改文件，不要解释。',
-    ].join('\n')
-    const user = [
-      `文档路径：${rel}`,
+    const prompt = workOrder([
+      '文档站发起的一次修订。工作目录就是文档库根目录，直接在这份克隆里改。',
+      `要改的文档：${rel}`,
       selection
-        ? `用户选中了这段文字（修订要求针对它）：\n@@@SELECTION_BEGIN@@@\n${selection}\n@@@SELECTION_END@@@`
+        ? `用户选中了这段文字，修订要求针对它：\n@@@SELECTION_BEGIN@@@\n${selection}\n@@@SELECTION_END@@@`
         : '',
       `用户要求：\n${instruction}`,
-      '',
-      '当前文档（原样给出；不要把这些分隔线写进输出）：',
-      '@@@DOC_BEGIN@@@',
-      before,
-      '@@@DOC_END@@@',
-    ].join('\n')
+    ], writeModeNote(root))
 
-    // The work runs in its own Session, so leaving the page no longer kills it
-    // and the left sidebar keeps the conversation.
-    const work = await openWorkSession({
-      cwd: rootReal,
-      title: '文档站 · 修订《' + label + '》',
-      provider,
-      model,
-      maxTokens: Math.min(128000, Math.max(8000, Math.ceil(before.length * 1.2) + 4000)),
-    })
+    let work
+    try {
+      work = await openWorkSession({
+        cwd: rootReal,
+        title: '文档站 · 修订《' + label + '》',
+        provider,
+        model,
+      })
+    } catch (error) {
+      return json(res, 502, { error: error && error.message ? error.message : String(error) })
+    }
     const job = await beginJob({
       kind: 'revise',
       sessionId: work.sessionId,
@@ -2272,83 +2044,27 @@ export function apply(ctx, initialConfig) {
       cwd: rootReal,
       instruction: instruction.slice(0, 200),
     })
-
-    const run = async (repair) => {
-      const text = repair
-        ? `上一次输出没有通过校验：${repair}\n请重新输出完整文档，严格用 <<<DOC>>> 和 <<<END>>> 包住，不要输出其他内容。`
-        : `${rules}\n\n---\n\n${user}`
-      const reply = await work.ask(text)
-      return stampUpdated(extractDocument(reply).replace(/\r\n?/g, '\n'))
-    }
-
-    let after
+    let fromSeq
     try {
-      after = await run('')
+      fromSeq = await work.start(prompt)
     } catch (error) {
       const message = error && error.message ? error.message : String(error)
       await patchJob(job.id, { status: 'failed', error: message })
-      return json(res, 502, { error: '模型调用失败：' + message, sessionId: work.sessionId, jobId: job.id })
+      return json(res, 502, { error: '消息没有送进会话：' + message, sessionId: work.sessionId, jobId: job.id })
     }
-    try {
-      validateRevision(before, after)
-    } catch (error) {
-      try {
-        after = await run(error.message)
-        validateRevision(before, after)
-      } catch (second) {
-        const message = second && second.message ? second.message : String(second)
-        await patchJob(job.id, { status: 'failed', error: message })
-        return json(res, 502, {
-          error: '模型没有给出可用的修订稿：' + message,
-          sessionId: work.sessionId,
-          jobId: job.id,
-        })
-      }
-    }
-    if (after.trim() === before.trim()) {
-      const message = '模型没有做出修改，请把要求写得更具体'
-      await patchJob(job.id, { status: 'failed', error: message })
-      return json(res, 400, { error: message, sessionId: work.sessionId, jobId: job.id })
-    }
-    if (!after.endsWith('\n')) after += '\n'
-
-    const diff = await diffDocuments(before, after, rel)
-    const stats = lineStats(diff.text)
-    for (const [key, value] of proposals) {
-      if (Date.now() - value.createdAt > PROPOSAL_TTL) proposals.delete(key)
-    }
-    const token = randomUUID()
-    proposals.set(token, {
-      token,
-      target,
-      before,
-      after,
-      mode: stat.mode,
-      rel,
-      instruction,
-      createdAt: Date.now(),
-    })
-    await patchJob(job.id, { status: 'done', added: stats.added, removed: stats.removed })
+    watchWork(job, work, fromSeq)
     json(res, 200, {
       ok: true,
-      token,
       sessionId: work.sessionId,
       jobId: job.id,
       path: target,
       rel,
       name: basename(target),
-      beforeBytes: Buffer.byteLength(before),
-      afterBytes: Buffer.byteLength(after),
-      added: stats.added,
-      removed: stats.removed,
-      diff: diff.text,
-      diffTruncated: Boolean(diff.truncated),
-      diffError: diff.error || '',
-      plan: await planPayload(root),
+      title: label,
     })
   }
 
-  /** POST /document — create a Markdown document from the writing skill + README. */
+  /** POST /document — hand one new document to a fresh Session. */
   async function handleCreateDocument(req, res) {
     let body
     try {
@@ -2356,8 +2072,8 @@ export function apply(ctx, initialConfig) {
     } catch (error) {
       return json(res, 400, { error: error.message })
     }
-    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 4000) : ''
-    if (!prompt) return json(res, 400, { error: '请描述要创建的文档' })
+    const request = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 4000) : ''
+    if (!request) return json(res, 400, { error: '请描述要创建的文档' })
     const provider = typeof body.provider === 'string' ? body.provider.slice(0, 200) : ''
     const model = typeof body.model === 'string' ? body.model.slice(0, 200) : ''
     const root = activeRoot(settings)
@@ -2375,117 +2091,48 @@ export function apply(ctx, initialConfig) {
     }
     if (!isInside(rootReal, dir)) return json(res, 403, { error: '只能在当前文档库内创建' })
 
-    const skill = await readSkillBundle()
-    const readme = await readRootReadme(rootReal)
+    const rel = relative(rootReal, dir).split(sep).join('/')
+    const prompt = workOrder([
+      '文档站发起的一次新建文档。工作目录就是文档库根目录，直接在这份克隆里新建文件。',
+      `目标目录：${rel || '.'}`,
+      `写作要求：\n${request}`,
+      '文件名、标题、frontmatter 和章节结构都由你按规范决定。',
+    ], writeModeNote(root))
 
-    const system = [
-      '你是文档站的写作助手。根据下面的写作 Skill、文档库 README 和用户要求，写一篇完整、可独立阅读的 Markdown 文档。',
-      '同时替用户起一个英文小写 kebab-case 文件名（不含 .md）和中文标题。',
-      '输出格式必须严格是：',
-      '<<<META>>>',
-      'name: my-document',
-      'title: 文档标题',
-      '<<<DOC>>>',
-      '完整 Markdown 文档',
-      '<<<END>>>',
-      '不要输出解释、前言或代码围栏。',
-      '遵循 Skill 里的 # / ## 章节层级、自定义标签语法和 frontmatter 约定；README 有更具体的仓库规则时，以 README 为准。',
-      '不要编造无法核对的事实，代码、命令和路径要具体。',
-      '这一次工作由文档站发起：你的回复就是新文档的内容，文档站负责写文件。',
-      '只输出上面格式规定的内容，不要调用任何工具，不要自己写文件。',
-      '',
-      skill ? '写作 Skill：\n' + skill : '写作 Skill：未找到。',
-      readme ? '\n文档库 README：\n' + readme : '',
-    ].join('\n')
-    const user = '写作要求：\n' + prompt
-
-    // The work runs in its own Session under the document root, so the left
-    // sidebar keeps it and leaving the page no longer cancels the model.
-    const work = await openWorkSession({
-      cwd: rootReal,
-      title: '文档站 · 新建：' + prompt.slice(0, 40),
-      provider,
-      model,
-      maxTokens: 24000,
-    })
+    let work
+    try {
+      work = await openWorkSession({
+        cwd: rootReal,
+        title: '文档站 · 新建：' + request.slice(0, 40),
+        provider,
+        model,
+      })
+    } catch (error) {
+      return json(res, 502, { error: error && error.message ? error.message : String(error) })
+    }
     const job = await beginJob({
       kind: 'create',
       sessionId: work.sessionId,
-      path: relative(rootReal, dir).split(sep).join('/'),
-      title: prompt.slice(0, 80),
+      path: rel,
+      title: request.slice(0, 80),
       cwd: rootReal,
-      instruction: prompt.slice(0, 200),
+      instruction: request.slice(0, 200),
     })
-
-    const generate = async (repair) => {
-      const promptText = repair
-        ? `上一次输出没有通过校验：${repair}\n请重新按 <<<META>>> / <<<DOC>>> / <<<END>>> 格式输出完整文档。`
-        : `${system}\n\n---\n\n${user}`
-      const reply = await work.ask(promptText)
-      const parsed = parseNewDocumentReply(reply)
-      validateNewDocument(parsed.content)
-      const heading = (/^#\s+(.+)$/m.exec(parsed.content) || [])[1] || ''
-      const name = slugifyDocName(parsed.name, parsed.title || heading)
-      const title = (parsed.title || heading || name).slice(0, 200)
-      const content = parsed.content.endsWith('\n') ? parsed.content : parsed.content + '\n'
-      return { name, title, content }
-    }
-
-    let draft
+    let fromSeq
     try {
-      draft = await generate('')
-    } catch (error) {
-      const message = error && error.message ? error.message : String(error)
-      try {
-        draft = await generate(message)
-      } catch (second) {
-        const why = second && second.message ? second.message : String(second)
-        await patchJob(job.id, { status: 'failed', error: why })
-        return json(res, 502, { error: '模型没有给出可用的文档：' + why, sessionId: work.sessionId, jobId: job.id })
-      }
-    }
-
-    let name = draft.name
-    let target = join(dir, name + '.md')
-    for (let n = 2; n < 50; n += 1) {
-      try {
-        await fs.stat(target)
-        name = draft.name + '-' + n
-        target = join(dir, name + '.md')
-      } catch {
-        break
-      }
-    }
-    try {
-      await fs.writeFile(target, draft.content, { encoding: 'utf8', flag: 'wx', mode: 0o644 })
+      fromSeq = await work.start(prompt)
     } catch (error) {
       const message = error && error.message ? error.message : String(error)
       await patchJob(job.id, { status: 'failed', error: message })
-      if (error && error.code === 'EEXIST') {
-        return json(res, 409, { error: '同名文档已存在', sessionId: work.sessionId, jobId: job.id })
-      }
-      return json(res, 500, { error: message, sessionId: work.sessionId, jobId: job.id })
+      return json(res, 502, { error: '消息没有送进会话：' + message, sessionId: work.sessionId, jobId: job.id })
     }
-    await waitForQuiet(5000)
-    await scan()
-    // The draft carries the real title: name the Session after it now.
-    nameSession(work.session, '文档站 · 新建《' + draft.title + '》')
-    await patchJob(job.id, {
-      status: 'done',
-      title: draft.title,
-      path: relative(rootReal, target).split(sep).join('/'),
-    })
+    watchWork(job, work, fromSeq)
     json(res, 200, {
       ok: true,
-      path: target,
-      rel: relative(rootReal, target).split(sep).join('/'),
-      name: basename(target),
-      title: draft.title,
-      bytes: Buffer.byteLength(draft.content),
-      skill: Boolean(skill),
-      readme: Boolean(readme),
       sessionId: work.sessionId,
       jobId: job.id,
+      dir,
+      rel,
     })
   }
 
@@ -2496,66 +2143,6 @@ export function apply(ctx, initialConfig) {
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
     return !(state.syncing || state.scanning)
-  }
-
-  /** POST /revise/commit — apply a confirmed draft under the repository rules. */
-  async function handleReviseCommit(req, res) {
-    let body
-    try {
-      body = await readBody(req)
-    } catch (error) {
-      return json(res, 400, { error: error.message })
-    }
-    if (settings.mode === 'repo' && settings.repo.auth === 'none') {
-      return json(res, 403, { error: '只读模式：不会修改仓库' })
-    }
-    for (const [key, value] of proposals) {
-      if (Date.now() - value.createdAt > PROPOSAL_TTL) proposals.delete(key)
-    }
-    const proposal = proposals.get(String(body.token || ''))
-    if (!proposal) return json(res, 404, { error: '修订稿已过期或不存在，请重新生成' })
-    if (state.revising) return json(res, 409, { error: '另一个修订正在提交，请稍候' })
-    if (state.committing) return json(res, 409, { error: '正在提交本地改动，请稍候' })
-
-    state.revising = true
-    try {
-      // A poll may already own the shallow clone. Starting a branch checkout
-      // under it corrupts the shallow metadata, so wait for it to finish.
-      if (!(await waitForQuiet())) {
-        return json(res, 409, { error: '后台同步尚未结束，请稍后再试' })
-      }
-      let current
-      try {
-        current = (await fs.readFile(proposal.target, 'utf8')).replace(/\r\n?/g, '\n')
-      } catch {
-        return json(res, 404, { error: '文档已不存在' })
-      }
-      if (current !== proposal.before) {
-        return json(res, 409, { error: '文档在预览后发生了变化，请重新生成修订稿' })
-      }
-
-      const root = activeRoot(settings)
-      let result
-      try {
-        result = root && root.mode === 'repo'
-          ? await commitRepoRevision(proposal, root)
-          : await commitLocalRevision(proposal, root)
-      } finally {
-        // A pushed revision branch, a failed push, or a merge error must not
-        // leave the bound clone on anything but main. Deploy Key revisions stay
-        // uncommitted in the work tree, so forcing the branch would discard them.
-        if (root && root.mode === 'repo' && root.auth !== 'deploy-key') {
-          await ensureMainBranch(root)
-        }
-      }
-      proposals.delete(proposal.token)
-      await scan()
-      json(res, 200, { ok: true, ...result })
-    } catch (error) {
-      json(res, 500, { error: error && error.message ? error.message : String(error) })
-    } finally {
-      state.revising = false
-    }
   }
 
   /** What the settings page needs to show and copy: never the private half. */
@@ -3213,7 +2800,7 @@ export function apply(ctx, initialConfig) {
     const root = activeRoot(settings)
     if (!root || root.mode === 'local') return
     // A manual sync, a revision, or a scan already in flight wins; skip this tick.
-    if (state.syncing || state.scanning || state.revising || state.committing) {
+    if (state.syncing || state.scanning || state.committing) {
       state.lastPoll = { at: Date.now(), action: 'skipped' }
       return
     }
@@ -3319,7 +2906,6 @@ export function apply(ctx, initialConfig) {
               if (sub === '/explain' || sub === '/explain/') return await handleExplain(req, res)
               if (sub === '/revise' || sub === '/revise/') return await handleRevise(req, res)
               if (sub === '/document' || sub === '/document/') return await handleCreateDocument(req, res)
-              if (sub === '/revise/commit' || sub === '/revise/commit/') return await handleReviseCommit(req, res)
             }
             return json(res, 404, { error: '未知路由', sub })
           }
