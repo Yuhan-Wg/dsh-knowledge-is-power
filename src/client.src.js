@@ -2302,7 +2302,7 @@ window.__ModuleLoader__.load({
 				assistantLabel,
 				selection,
 				initialInstruction,
-				openSession,
+				onStarted,
 			} = props;
 			const [instruction, setInstruction] = useState(initialInstruction || "");
 			const [busy, setBusy] = useState(false);
@@ -2337,7 +2337,7 @@ window.__ModuleLoader__.load({
 						},
 					});
 					if (!aliveRef.current) return;
-					if (openSession && body && body.sessionId) openSession(body.sessionId);
+					if (onStarted) onStarted(body);
 					onClose();
 				} catch (e) {
 					if (!aliveRef.current) return;
@@ -2452,7 +2452,7 @@ window.__ModuleLoader__.load({
 		 * to show here beyond the hand-off.
 		 */
 		function NewDocumentDialog(props) {
-			const { t, rootPath, assistant, modelCatalog, assistantLabel, onClose, openSession } = props;
+			const { t, rootPath, assistant, modelCatalog, assistantLabel, onClose, onStarted } = props;
 			const [prompt, setPrompt] = useState("");
 			const [busy, setBusy] = useState(false);
 			const [error, setError] = useState("");
@@ -2486,7 +2486,7 @@ window.__ModuleLoader__.load({
 						},
 					});
 					if (!aliveRef.current) return;
-					if (openSession && out && out.sessionId) openSession(out.sessionId);
+					if (onStarted) onStarted(out);
 					onClose();
 				} catch (e) {
 					if (!aliveRef.current) return;
@@ -2765,6 +2765,9 @@ window.__ModuleLoader__.load({
 			const [workJobs, setWorkJobs] = useState(null);
 			const [workBusy, setWorkBusy] = useState(false);
 			const [workError, setWorkError] = useState("");
+			// The row a just-started job owns, so the drawer can point at it.
+			const [workFocus, setWorkFocus] = useState(null);
+			const workListRef = useRef(null);
 
 			const viewRef = useRef(null);
 			const menuRef = useRef(null);
@@ -2813,6 +2816,32 @@ window.__ModuleLoader__.load({
 				const timer = window.setInterval(() => void loadWork(), 5000);
 				return () => window.clearInterval(timer);
 			}, [workOpen, loadWork]);
+
+			// A job started from a dialog lands at the top; make sure the drawer
+			// shows it even when the list was long.
+			useEffect(() => {
+				if (!workOpen || !workFocus) return;
+				const host = workListRef.current;
+				if (!host || !host.querySelector) return;
+				const row = host.querySelector('[data-job="' + workFocus.id + '"]');
+				if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+			}, [workOpen, workFocus, workJobs]);
+
+			/** A dialog just handed its work to a Session: open the drawer on it. */
+			const handleWorkStarted = useCallback(
+				(out) => {
+					const id = out && out.jobId ? out.jobId : "";
+					setWorkFocus(id ? { id, at: Date.now() } : null);
+					setWorkOpen(true);
+					void loadWork();
+				},
+				[loadWork]
+			);
+
+			const closeWork = useCallback(() => {
+				setWorkOpen(false);
+				setWorkFocus(null);
+			}, []);
 
 			// The settings page saves through the same module; adopt its result
 			// immediately instead of waiting for a remount.
@@ -3865,7 +3894,7 @@ window.__ModuleLoader__.load({
 							{
 								className: "kb-work-scrim",
 								onMouseDown: (event) => {
-									if (event.target === event.currentTarget) setWorkOpen(false);
+									if (event.target === event.currentTarget) closeWork();
 								},
 							},
 							h(
@@ -3896,16 +3925,19 @@ window.__ModuleLoader__.load({
 											className: "kb-icon-btn",
 											title: t("close"),
 											"aria-label": t("close"),
-											onClick: () => setWorkOpen(false),
+											onClick: closeWork,
 										},
 										"✕"
 									)
 								),
 								h("div", { className: "kb-work-hint" }, t("workHint")),
+								workFocus && workFocus.id
+									? h("div", { className: "kb-work-fresh" }, t("workStartedHint"))
+									: null,
 								workError ? h("div", { className: "kb-work-error" }, t("workLoadFailed") + workError) : null,
 								h(
 									"div",
-									{ className: "kb-work-list" },
+									{ className: "kb-work-list", ref: workListRef },
 									workJobs === null && !workError
 										? h("div", { className: "kb-work-empty" }, t("workLoading"))
 										: workJobs.length
@@ -3916,9 +3948,11 @@ window.__ModuleLoader__.load({
 														key: job.id,
 														type: "button",
 														className: "kb-work-row",
+														"data-job": job.id,
+														"data-hot": workFocus && workFocus.id === job.id ? "1" : undefined,
 														title: job.error || t("workSessionLink"),
 														onClick: () => {
-															setWorkOpen(false);
+															closeWork();
 															if (openSession) openSession(job.sessionId);
 														},
 													},
@@ -3930,6 +3964,9 @@ window.__ModuleLoader__.load({
 															{ className: "kb-work-kind", "data-kind": job.kind },
 															job.kind === "create" ? t("workNewDoc") : t("workRevise")
 														),
+														workFocus && workFocus.id === job.id
+															? h("span", { className: "kb-work-fresh-tag" }, t("workNewTag"))
+															: null,
 														h(
 															"span",
 															{ className: "kb-work-status", "data-status": job.status },
@@ -4046,7 +4083,7 @@ window.__ModuleLoader__.load({
 							modelCatalog,
 							assistantLabel,
 							onClose: () => setNewDocOpen(false),
-							openSession,
+							onStarted: handleWorkStarted,
 					  })
 					: null,
 				reviseOpen && doc
@@ -4252,13 +4289,13 @@ window.__ModuleLoader__.load({
 				reviseStart: "开始修订",
 				reviseStarting: "正在打开会话…",
 				reviseHintSession:
-					"这次修订在新会话里做：它自己读文档站规则和文档库 AGENTS，改文件、跑校验、提交；跳过去就能看到它的每一步。",
+					"这次修订在新会话里做：它自己读文档站规则和文档库 AGENTS，改文件、跑校验、提交；右侧会弹出工作列表并高亮这一条，点进去就能看它干活。",
 				newDocument: "新建文档",
 				newDocStart: "在会话里新建",
 				newDocStarting: "正在打开会话…",
 				newDocPromptPlaceholder: "描述你想写的文档，例如：写一篇 Cordis 插件开发入门，面向第一次接触的开发者…",
 				newDocHintSession:
-					"这次新建在新会话里做：它自己读文档站规则和文档库 AGENTS，定文件名、写内容、跑校验、提交；跳过去就能看到。",
+					"这次新建在新会话里做：它自己读文档站规则和文档库 AGENTS，定文件名、写内容、跑校验、提交；右侧会弹出工作列表并高亮这一条。",
 				modelOptional: "模型（可选）",
 				followCurrentModel: "跟随当前模型（默认）",
 				workButton: "工作",
@@ -4273,6 +4310,8 @@ window.__ModuleLoader__.load({
 				workNewDoc: "新建",
 				workRevise: "修订",
 				workRefresh: "刷新",
+				workStartedHint: "已经在新会话里开始了；点下面这一条进会话，看它改文件、跑校验、提交。",
+				workNewTag: "新的",
 				workSessionLink: "在会话中查看",
 				workJustNow: "刚刚",
 				workMinutesAgo: " 分钟前",
@@ -4448,13 +4487,13 @@ window.__ModuleLoader__.load({
 				reviseStart: "Start revision",
 				reviseStarting: "Opening a Session…",
 				reviseHintSession:
-					"This revision runs in a new Session: it loads the doc-site rules and the library's AGENTS, edits files, validates and commits. You land there and can watch it work.",
+					"This revision runs in a new Session: it loads the doc-site rules and the library's AGENTS, edits files, validates and commits. The work drawer opens with the new item highlighted; open it to watch.",
 				newDocument: "New document",
 				newDocStart: "Start in a Session",
 				newDocStarting: "Opening a Session…",
 				newDocPromptPlaceholder: "Describe the document you want, e.g. a Cordis plugin tutorial for first-time developers…",
 				newDocHintSession:
-					"This runs in a new Session: it loads the doc-site rules and the library's AGENTS, picks the filename, writes, validates and commits. You land there and can watch it work.",
+					"This runs in a new Session: it loads the doc-site rules and the library's AGENTS, picks the filename, writes, validates and commits. The work drawer opens with the new item highlighted.",
 				modelOptional: "Model (optional)",
 				followCurrentModel: "Follow the current model (default)",
 				workButton: "Work",
@@ -4469,6 +4508,8 @@ window.__ModuleLoader__.load({
 				workNewDoc: "New",
 				workRevise: "Revise",
 				workRefresh: "Refresh",
+				workStartedHint: "It has started in a new Session; open the row below to watch it edit, validate and commit.",
+				workNewTag: "new",
 				workSessionLink: "Open in its Session",
 				workJustNow: "just now",
 				workMinutesAgo: " min ago",
