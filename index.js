@@ -31,7 +31,7 @@
 
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -83,6 +83,25 @@ const GIT_TIMEOUT = 240000
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 const MAIN_BRANCH = 'main'
 
+/* ------------------------------------------------------------- skill router */
+
+// 「文档站 / 文档库」在任意会话里都要有入口：插件挂载时把它注册成一个 skill，
+// 落进全局层，于是与工作目录无关的窗口也能看到。触发与否只看 description，
+// 正文只放指针，规范本体仍留在 .agents/AGENTS.md 与文档库自己的 AGENTS.md。
+const ROUTER_SKILL_NAME = 'doc-vault'
+const ROUTER_SKILL_DESCRIPTION =
+  '文档站 / 文档库（dsh-doc-vault 插件）：用户提到「文档站」「文档库」「导入文档库」' +
+  '「写进知识库」「在文档站新建或修订」时使用。先读插件的 .agents/AGENTS.md，再按它加载' +
+  '写作与渲染规范、文档库的 AGENTS.md 与校验脚本。'
+const ROUTER_SKILL_FILE = join(PLUGIN_ROOT, '.agents', 'skills', 'doc-vault', 'SKILL.md')
+
+/** The router skill body: frontmatter removed, path left to resourceBase. */
+function readRouterSkill() {
+  const text = readFileSync(ROUTER_SKILL_FILE, 'utf8')
+  const body = text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '')
+  return body.trim() + '\n'
+}
+
 /* ---------------------------------------------------------------- AI helpers */
 
 const MAX_REVISE_BYTES = 1024 * 1024
@@ -110,10 +129,11 @@ function frontmatterBlock(text) {
  */
 function workOrder(paragraphs, writeMode) {
   const parts = paragraphs.filter((text) => typeof text === 'string' && text.trim())
-  if (writeMode) parts.push('这次仓库的写入方式：' + writeMode)
+  if (writeMode) parts.push('这次仓库的写入方式（用户明确要求与之冲突时，以用户要求为准）：' + writeMode)
   parts.push('开始前先读文档站的工作说明：' + join(PLUGIN_ROOT, '.agents', 'AGENTS.md'))
   parts.push('它会让你加载插件自带的写作 Skill 和这个文档库自己的 AGENTS.md；frontmatter、章节层级、组件语法、校验与提交方式都以那里为准。')
   parts.push('不要向我复述规则，也不要先征求确认：直接开始干活。结束时用两三句话说明改了哪些文件，以及校验、提交 / PR 的结果。')
+  parts.push('用户的要求是这个任务里最高的约束：他说只改文件、先别提交，就只改文件、跑完校验停下来。')
   return parts.join('\n\n')
 }
 
@@ -603,6 +623,26 @@ async function migrateDataDir() {
 export function apply(ctx, initialConfig) {
   let settings = readSettings(initialConfig)
 
+  /* ------------------------------------------------------------ skill router */
+
+  // 注册进调用方（非作用域）context 的层，也就是全局层；条目挂在本次 fiber 上，
+  // 插件被禁用或卸载时由 Cordis 调 disposer 摘掉，磁盘上不留副本。
+  ctx.inject(['skills'], (ctx) => {
+    // 注册失败绝不能让插件起不来：降级成「没有这条路由」，其余功能照旧。
+    try {
+      ctx.skills.register({
+        name: ROUTER_SKILL_NAME,
+        description: ROUTER_SKILL_DESCRIPTION,
+        content: readRouterSkill(),
+        source: 'runtime',
+        provider: 'doc-vault',
+        resourceBase: { kind: 'directory', path: join(PLUGIN_ROOT, '.agents') },
+      })
+    } catch (error) {
+      console.warn('[doc-vault] 路由 skill 没有注册：', error && error.message)
+    }
+  })
+
   /** { at, fingerprint, result } of the last connectivity probe. */
   let lastCheck = null
 
@@ -631,6 +671,8 @@ export function apply(ctx, initialConfig) {
    * This is the drawer's list, newest first.
    */
   const JOBS = []
+  /** Sessions still working, so the list can show their usage before they settle. */
+  const LIVE_WORK = new Map()
   let jobsLoaded = false
   /** Serialized writer: a burst of updates must not interleave in one file. */
   let jobsWrite = Promise.resolve()
@@ -779,24 +821,45 @@ export function apply(ctx, initialConfig) {
     }
   }
 
-  /** How one dispatched Session ended, read from the log it wrote. */
-  function workOutcome(work, fromSeq) {
+  /**
+   * How one dispatched Session went, read from the log it wrote: why it ended
+   * badly (if it did) and what it spent, summed over its model steps.
+   */
+  function readWorkLog(work, fromSeq) {
     let failure = ''
+    const tokens = { input: 0, output: 0, cache: 0, total: 0 }
     for (const event of work.session.snapshotEvents(fromSeq)) {
-      if (event.type !== 'turn/end') continue
-      const reason = (event.data && event.data.reason) || {}
-      if (reason.kind === 'error') failure = (reason.error && reason.error.message) || '模型调用失败'
-      else if (reason.kind === 'aborted') failure = '这次工作被中止了'
-      else if (reason.kind === 'max-tokens') failure = '模型输出达到长度上限'
+      if (event.type === 'turn/end') {
+        const reason = (event.data && event.data.reason) || {}
+        if (reason.kind === 'error') failure = (reason.error && reason.error.message) || '模型调用失败'
+        else if (reason.kind === 'aborted') failure = '这次工作被中止了'
+        else if (reason.kind === 'max-tokens') failure = '模型输出达到长度上限'
+      } else if (event.type === 'assistant/message') {
+        const usage = event.data && event.data.usage
+        if (!usage) continue
+        const input = Number(usage.inputTokens) || 0
+        const output = Number(usage.outputTokens) || 0
+        tokens.input += input
+        tokens.output += output
+        tokens.cache += Number(usage.cacheReadTokens) || 0
+        // Each step bills its whole prompt again; the total is the honest figure.
+        tokens.total += Number(usage.totalTokens) || input + output
+      }
     }
-    return failure
+    return { failure, tokens }
+  }
+
+  /** Live usage of a Session that is still working, for the list's running rows. */
+  function tokenUsageOf(work, fromSeq) {
+    return readWorkLog(work, fromSeq).tokens
   }
 
   /**
-   * Settle one job in the background: the page already got its Session id and
-   * has navigated away, so nothing here may throw into the HTTP handler.
+   * Settle one job in the background: the page already got its Session id, so
+   * nothing here may throw into the HTTP handler.
    */
   function watchWork(job, work, fromSeq) {
+    LIVE_WORK.set(job.id, { work, fromSeq })
     const settle = (async () => {
       let timedOut = false
       await Promise.race([
@@ -810,11 +873,16 @@ export function apply(ctx, initialConfig) {
         }),
       ])
       if (timedOut) {
-        await patchJob(job.id, { status: 'failed', error: '超过 ' + Math.round(WORK_TIMEOUT_MS / 60000) + ' 分钟没有结束' })
+        const tokens = tokenUsageOf(work, fromSeq)
+        await patchJob(job.id, {
+          status: 'failed',
+          error: '超过 ' + Math.round(WORK_TIMEOUT_MS / 60000) + ' 分钟没有结束',
+          tokens,
+        })
         return
       }
-      const failure = workOutcome(work, fromSeq)
-      await patchJob(job.id, failure ? { status: 'failed', error: failure } : { status: 'done' })
+      const { failure, tokens } = readWorkLog(work, fromSeq)
+      await patchJob(job.id, failure ? { status: 'failed', error: failure, tokens } : { status: 'done', tokens })
       // The agent wrote files behind the panel's back; rescan so the open page
       // and the commit button see them without a manual refresh.
       try {
@@ -824,17 +892,21 @@ export function apply(ctx, initialConfig) {
       }
     })().catch(async (error) => {
       await patchJob(job.id, { status: 'failed', error: String((error && error.message) || error) })
+    }).finally(() => {
+      LIVE_WORK.delete(job.id)
     })
     void settle
   }
 
-
-
-
-  /** The drawer's data: newest first, and never the whole history. */
+  /** The drawer's data: newest first, with live usage for whatever still runs. */
   async function handleJobs(res) {
     const list = await loadJobs()
-    json(res, 200, { jobs: list.slice(0, 100) })
+    const jobs = list.slice(0, 100).map((job) => {
+      const live = LIVE_WORK.get(job.id)
+      if (!live) return job
+      return { ...job, tokens: tokenUsageOf(live.work, live.fromSeq) }
+    })
+    json(res, 200, { jobs, running: jobs.filter((job) => job.status === 'running').length })
   }
 
   /** Clone the repository for a repository mode, or update an existing clone. */

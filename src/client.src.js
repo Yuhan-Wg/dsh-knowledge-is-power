@@ -2724,6 +2724,14 @@ window.__ModuleLoader__.load({
 			});
 		}
 
+		/** Compact token counts: 842, 12.4k, 1.8M. */
+		function formatTokenCount(value) {
+			const total = Number(value) || 0;
+			if (total >= 1000000) return (total / 1000000).toFixed(1) + "M";
+			if (total >= 1000) return (total / 1000).toFixed(1) + "k";
+			return String(Math.round(total));
+		}
+
 		/** Relative time for the work list; anything older than a day shows a date. */
 		function workTimeLabel(value, t) {
 			const at = Number(value) || 0;
@@ -2810,12 +2818,21 @@ window.__ModuleLoader__.load({
 				}
 			}, []);
 
+			// The badge needs the list even while the drawer is closed: poll slowly
+			// in the background and faster while something is running.
 			useEffect(() => {
-				if (!workOpen) return undefined;
 				void loadWork();
+				const timer = window.setInterval(() => void loadWork(), 20000);
+				return () => window.clearInterval(timer);
+			}, [loadWork]);
+
+			const runningWork = (workJobs || []).filter((job) => job.status === "running").length;
+
+			useEffect(() => {
+				if (!workOpen && runningWork === 0) return undefined;
 				const timer = window.setInterval(() => void loadWork(), 5000);
 				return () => window.clearInterval(timer);
-			}, [workOpen, loadWork]);
+			}, [workOpen, runningWork, loadWork]);
 
 			// A job started from a dialog lands at the top; make sure the drawer
 			// shows it even when the list was long.
@@ -3682,7 +3699,17 @@ window.__ModuleLoader__.load({
 							onClick: () => setWorkOpen(!workOpen),
 						},
 						h("span", { className: "kb-work-glyph" }, "\u{1F5C2}"),
-						t("workButton")
+						t("workButton"),
+						runningWork
+							? h(
+									"span",
+									{
+										className: "kb-work-badge",
+										title: t("workRunningCount").replace("{n}", String(runningWork)),
+									},
+									String(runningWork)
+							  )
+							: null
 					)
 				),
 				h(
@@ -3986,6 +4013,19 @@ window.__ModuleLoader__.load({
 														"span",
 														{ className: "kb-work-meta" },
 														job.path ? h("span", { className: "kb-work-path" }, job.path) : null,
+														job.tokens && job.tokens.total
+															? h(
+																	"span",
+																	{
+																		className: "kb-work-tokens",
+																		title: t("workTokensHint")
+																			.replace("{in}", formatTokenCount(job.tokens.input))
+																			.replace("{out}", formatTokenCount(job.tokens.output))
+																			.replace("{cache}", formatTokenCount(job.tokens.cache || 0)),
+																	},
+																	t("workTokens").replace("{n}", formatTokenCount(job.tokens.total))
+															  )
+															: null,
 														h("span", { className: "kb-work-when" }, workTimeLabel(job.updatedAt || job.createdAt, t))
 													)
 												)
@@ -4312,6 +4352,9 @@ window.__ModuleLoader__.load({
 				workRefresh: "刷新",
 				workStartedHint: "已经在新会话里开始了；点下面这一条进会话，看它改文件、跑校验、提交。",
 				workNewTag: "新的",
+				workRunningCount: "{n} 个会话正在工作",
+				workTokens: "{n} tokens",
+				workTokensHint: "输入 {in} · 输出 {out} · 缓存重读 {cache}（按每次请求的实际用量累加）",
 				workSessionLink: "在会话中查看",
 				workJustNow: "刚刚",
 				workMinutesAgo: " 分钟前",
@@ -4510,6 +4553,9 @@ window.__ModuleLoader__.load({
 				workRefresh: "Refresh",
 				workStartedHint: "It has started in a new Session; open the row below to watch it edit, validate and commit.",
 				workNewTag: "new",
+				workRunningCount: "{n} Session(s) working",
+				workTokens: "{n} tokens",
+				workTokensHint: "input {in} · output {out} · cache re-read {cache}, summed over every request",
 				workSessionLink: "Open in its Session",
 				workJustNow: "just now",
 				workMinutesAgo: " min ago",

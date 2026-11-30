@@ -391,6 +391,16 @@
   color: #fff; background: var(--accent); border-color: var(--accent);
 }
 .kb-work-glyph { margin-right: 6px; font-size: 13px; line-height: 1; }
+/* Red count of Sessions still working, on the header button's corner. */
+.kb-work-btn { position: relative; }
+.kb-work-badge {
+  position: absolute; top: -5px; right: -5px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px;
+  background: #d92d20; color: #fff;
+  font-size: 10.5px; font-weight: 700; line-height: 16px; text-align: center;
+  box-shadow: 0 0 0 2px var(--bg-0);
+}
 
 .kb-work-scrim { position: absolute; inset: 0; z-index: 78; background: transparent; }
 .kb-work {
@@ -474,6 +484,9 @@
 .kb-work-path {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--font-mono);
+}
+.kb-work-tokens {
+  flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--accent-2);
 }
 .kb-work-when { margin-left: auto; flex: none; }
 
