@@ -1596,6 +1596,82 @@ window.__ModuleLoader__.load({
 		const view = { dir: "", file: "", scrollTop: 0, mode: "html" };
 
 		/**
+		 * Where the reader was in each document: the chapter, the block inside
+		 * it, and how far down the page was scrolled.
+		 *
+		 * Switching panels unmounts the reader, so the position lives here,
+		 * outside the component; localStorage carries it over a reload too.
+		 */
+		const positions = new Map();
+		const MAX_POSITIONS = 60;
+		const POSITIONS_KEY = "doc-vault:positions";
+		let positionsLoaded = false;
+		let positionsWriteTimer = 0;
+
+		function loadPositions() {
+			if (positionsLoaded) return;
+			positionsLoaded = true;
+			try {
+				const raw = localStorage.getItem(POSITIONS_KEY);
+				if (!raw) return;
+				const parsed = JSON.parse(raw);
+				if (!parsed || typeof parsed !== "object") return;
+				for (const path of Object.keys(parsed)) {
+					const value = parsed[path];
+					if (!value || typeof value !== "object") continue;
+					positions.set(path, {
+						section: Number(value.section) || 0,
+						block: Number(value.block) || -1,
+						scrollTop: Number(value.scrollTop) || 0,
+						at: Number(value.at) || 0,
+					});
+				}
+			} catch (e) {
+				/* storage unavailable or malformed */
+			}
+		}
+
+		/** The remembered position of one document, or null. */
+		function readPosition(path) {
+			if (!path) return null;
+			loadPositions();
+			const found = positions.get(path);
+			if (!found) return null;
+			return { section: found.section, block: found.block, scrollTop: found.scrollTop };
+		}
+
+		function rememberPosition(path, patch) {
+			if (!path) return;
+			loadPositions();
+			const found = positions.get(path) || { section: 0, block: -1, scrollTop: 0, at: 0 };
+			Object.assign(found, patch, { at: Date.now() });
+			positions.set(path, found);
+			// Only the documents read lately matter; the rest fall out.
+			if (positions.size > MAX_POSITIONS) {
+				const stale = [...positions.entries()]
+					.sort((left, right) => left[1].at - right[1].at)
+					.slice(0, positions.size - MAX_POSITIONS);
+				for (const entry of stale) positions.delete(entry[0]);
+			}
+			persistPositions();
+		}
+
+		/** Writing on every scroll event would thrash the store; batch it. */
+		function persistPositions() {
+			if (positionsWriteTimer) return;
+			positionsWriteTimer = setTimeout(() => {
+				positionsWriteTimer = 0;
+				try {
+					const out = {};
+					for (const entry of positions) out[entry[0]] = entry[1];
+					localStorage.setItem(POSITIONS_KEY, JSON.stringify(out));
+				} catch (e) {
+					/* storage unavailable */
+				}
+			}, 1500);
+		}
+
+		/**
 		 * Settings and the reader are separate slot components. A saved config
 		 * must reach an already-mounted reader, otherwise switching the auth mode
 		 * would keep the old button until the page remounts.
@@ -3101,6 +3177,8 @@ window.__ModuleLoader__.load({
 			const workListRef = useRef(null);
 
 			const viewRef = useRef(null);
+			// The position to apply once the document's sections exist.
+			const pendingPosition = useRef(null);
 			const menuRef = useRef(null);
 			const noticeTimer = useRef(0);
 			const generationRef = useRef(0);
@@ -3276,14 +3354,17 @@ window.__ModuleLoader__.load({
 				view.file = path;
 				rememberLastFile(path);
 				setDocError(null);
+				// Coming back to the panel restores where the reader was;
+				// opening a file from the picker starts it at the top.
+				const remembered = restoreScroll ? readPosition(path) : null;
+				pendingPosition.current = remembered;
+				if (!restoreScroll) rememberPosition(path, { section: 0, block: -1, scrollTop: 0 });
 				try {
 					const data = await api("/file?path=" + encodeURIComponent(path));
 					setDoc(data);
 					requestAnimationFrame(() => {
 						const el = viewRef.current;
 						if (el) {
-							el.scrollTop = restoreScroll ? view.scrollTop : 0;
-							if (!restoreScroll) view.scrollTop = 0;
 							initNodeGraphs(el);
 							PiMD.initCopy(el);
 						}
@@ -3547,6 +3628,7 @@ window.__ModuleLoader__.load({
 				if (blockRef.current === blockIndex) return;
 				blockRef.current = blockIndex;
 				setActiveBlock(blockIndex);
+				rememberPosition(view.file, { block: blockIndex });
 			}, []);
 
 			/**
@@ -3585,6 +3667,7 @@ window.__ModuleLoader__.load({
 				blockRef.current = blockIndex;
 				setActiveBlock(blockIndex);
 				view.scrollTop = 0;
+				rememberPosition(view.file, { section: index, block: blockIndex, scrollTop: 0 });
 				if (viewRef.current) viewRef.current.scrollTop = 0;
 				if (blockIndex < 0) return;
 				requestAnimationFrame(() => {
@@ -3646,15 +3729,29 @@ window.__ModuleLoader__.load({
 				gotoSection,
 			};
 
-			// A new document starts at its own beginning, which is not where the
-			// previous one was left: the section index is per document.
+			// Where the reader lands in a document: the remembered position when
+			// there is one, the beginning otherwise. The section index is per
+			// document, so switching documents starts the new one at its top.
 			const docPath = doc && doc.path ? doc.path : "";
 			useEffect(() => {
-				setSectionIndex(0);
-				blockRef.current = -1;
-				setActiveBlock(-1);
-				view.scrollTop = 0;
-			}, [docPath]);
+				if (!docPath) return;
+				const wanted = pendingPosition.current;
+				pendingPosition.current = null;
+				const count = sections.length || 1;
+				const at = wanted ? Math.max(0, Math.min(wanted.section, count - 1)) : 0;
+				const block = wanted ? wanted.block : -1;
+				setSectionIndex(at);
+				blockRef.current = block;
+				setActiveBlock(block);
+				view.scrollTop = wanted ? wanted.scrollTop : 0;
+				// The section has to be on screen before the scroll lands.
+				requestAnimationFrame(() => {
+					requestAnimationFrame(() => {
+						const el = viewRef.current;
+						if (el) el.scrollTop = view.scrollTop;
+					});
+				});
+			}, [docPath, sections]);
 
 			// Which commit the clone sits on, for the header chip.
 			const head = (tree && tree.head) || null;
@@ -4141,6 +4238,7 @@ window.__ModuleLoader__.load({
 						onScroll: (e) => {
 							const root = e.currentTarget;
 							view.scrollTop = root.scrollTop;
+							rememberPosition(view.file, { scrollTop: root.scrollTop });
 							if (ctxMenu) setCtxMenu(null);
 							if (shownMode !== "html") return;
 							// One outline update per frame; a raw handler fires far
