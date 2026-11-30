@@ -254,6 +254,21 @@
   border-bottom: none; padding-bottom: 0;
 }
 
+/* The document's own title (the first heading) sits one size above a chapter
+   title, so the page opens on a headline rather than another chapter. */
+.kb-doc-head { margin: 0 0 22px; }
+.kb-doc-head .kb-doc-title {
+  margin: 0; padding: 0 0 14px;
+  font-size: 34px; font-weight: 800;
+  letter-spacing: -0.2px; line-height: 1.28;
+  color: var(--fg-0);
+  border-bottom: 2px solid var(--bg-4);
+  background: linear-gradient(180deg, transparent 88%, var(--accent-dim) 88%);
+}
+@media (max-width: 900px) {
+  .kb-doc-head .kb-doc-title { font-size: 28px; }
+}
+
 /* A level-2 block is a plain heading with a disclosure arrow, matching the
    tutorial site. The resets matter: the host styles <details> as a card, and
    without them the body sits inside a box that reads cramped. */

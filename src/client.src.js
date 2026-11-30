@@ -2724,6 +2724,13 @@ window.__ModuleLoader__.load({
 			});
 		}
 
+		/** Two headings name the same title when only spacing and punctuation differ. */
+		function sameTitle(left, right) {
+			const norm = (value) => String(value || "").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+			const target = norm(left);
+			return target !== "" && target === norm(right);
+		}
+
 		/** Compact token counts: 842, 12.4k, 1.8M. */
 		function formatTokenCount(value) {
 			const total = Number(value) || 0;
@@ -3361,17 +3368,31 @@ window.__ModuleLoader__.load({
 							: '<div class="kb-block-body">' + block.html + "</div>"
 					)
 					.join("\n");
-				// Title first, then the metadata card, then the blocks.
+				// The first heading names the whole document, so it gets the page's
+				// own headline treatment instead of looking like any other chapter.
+				const frontmatterTitle = (docMeta && docMeta.title) || "";
+				const isDocTitle = Boolean(
+					activeSection.title &&
+						!activeSection.isHero &&
+						sectionIndex === 0 &&
+						(!frontmatterTitle || sameTitle(activeSection.title, frontmatterTitle))
+				);
+				const headHtml = isDocTitle
+					? '<div class="kb-section-head kb-doc-head"><h1 class="kb-doc-title">' +
+					  PiMD.inline(activeSection.title) +
+					  "</h1></div>\n"
+					: activeSection.title && !activeSection.isHero
+					? '<div class="kb-section-head"><h2>' +
+					  PiMD.inline(activeSection.title) +
+					  "</h2></div>\n"
+					: "";
+				// Headline first, then the metadata card, then the blocks.
 				return (
-					(activeSection.title && !activeSection.isHero
-						? '<div class="kb-section-head"><h2>' +
-						  PiMD.inline(activeSection.title) +
-						  "</h2></div>\n"
-						: "") +
+					headHtml +
 					(activeSection.header || "") +
 					rendered
 				);
-			}, [activeSection]);
+			}, [activeSection, sectionIndex, docMeta]);
 
 			useEffect(() => {
 				if (shownMode === "html") {
