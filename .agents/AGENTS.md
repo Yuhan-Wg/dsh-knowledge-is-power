@@ -6,28 +6,17 @@
 
 ## 1. 先加载插件自带的 Skill
 
-按顺序读（路径相对本插件的安装目录，也就是本文件所在的 `.agents/` 上一级）：
+每个 Skill 的 `SKILL.md` 是**唯一入口**。Skill 自己的 `references/`、`templates/` 由它内部指路，**按需再读——不要在这里逐个列出，也不要预先全读**。
 
-| 文件 | 管什么 |
-|---|---|
-| `.agents/skills/writing-technical-docs/SKILL.md` | 通用技术写作：体裁、结构、事实与文风自检 |
-| `.agents/skills/writing-technical-docs/references/` | 写作流程与自检清单，按需读 |
-| `.agents/skills/doc-vault-markdown/SKILL.md` | 文档站渲染规范：`#` / `##` 导航层级、frontmatter、自定义组件标签 |
-| `.agents/skills/doc-vault-markdown/templates/` | 新写一章 / 首页时整段复制骨架 |
-| `.agents/skills/doc-vault-markdown/references/tags.md` | 组件标签语法，用到哪个查哪个 |
-| `.agents/skills/doc-vault-markdown/references/troubleshooting.md` | 渲染不对时按症状查 |
+路径相对本插件的安装目录，也就是本文件所在的 `.agents/` 上一级。
 
-### 只在拆解开源项目时读
+| Skill | 什么时候读 | 管什么 |
+|---|---|---|
+| `.agents/skills/writing-technical-docs/SKILL.md` | 写、改、审技术文档时 | 通用技术写作：体裁判定、组织章节、来源与文体自检 |
+| `.agents/skills/doc-vault-markdown/SKILL.md` | 写会被文档站渲染的 Markdown 时 | 渲染规范：`#` / `##` 导航层级、frontmatter、自定义组件标签，以及已发布仓库的分支 + PR 流程 |
+| `.agents/skills/repo-teardown/SKILL.md` | **只在拆解开源项目时**：用户点名某个 GitHub 仓库要「拆解 / 解析 / 深挖 / 写一篇分析」，或要把一个 repo 整理成一篇 case-study | 事实底座取证、第一性原理考古、架构分章拆解、二次开发路线，以及用组件组织阅读体验 |
 
-| 文件 | 管什么 |
-|---|---|
-| `.agents/skills/repo-teardown/SKILL.md` | 拆解一个 GitHub 仓库并写成一篇解析文章：事实底座取证、第一性原理考古、架构分章拆解、二次开发路线，以及用组件组织阅读体验 |
-| `.agents/skills/repo-teardown/references/` | 取证命令与证据纪律、架构拆法、组件映射与易错点、实战流程 |
-| `.agents/skills/repo-teardown/templates/case-study.md` | 新写一篇 repo 解析文章时整段复制骨架 |
-
-触发条件：用户点名某个仓库要「拆解 / 解析 / 深挖 / 写一篇分析」，或要把一个 repo
-整理成文档库里的一篇 case-study。**其余任务不要读它**，它会让每次会话都多背一份
-与当前任务无关的流程。
+写文档的任务按「写作 → 渲染 → 文档库自己的约定」的顺序读；拆解类任务在此基础上按需加读 `repo-teardown`。其余任务不要读它——它会让每次会话都多背一份与当前任务无关的流程。
 
 ## 2. 再加载文档库自己的 AGENTS.md
 
