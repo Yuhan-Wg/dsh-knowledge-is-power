@@ -4095,7 +4095,7 @@ window.__ModuleLoader__.load({
 							assistantLabel,
 							selection: reviseSeed.selection,
 							initialInstruction: reviseSeed.instruction,
-							openSession,
+							onStarted: handleWorkStarted,
 							onAssistantChange: chooseAssistant,
 							onClose: () => setReviseOpen(false),
 					  })
