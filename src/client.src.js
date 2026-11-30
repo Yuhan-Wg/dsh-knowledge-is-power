@@ -156,6 +156,54 @@ window.__ModuleLoader__.load({
 			return '<div class="kb-meta">' + parts.join("") + "</div>";
 		}
 
+		/* A figure is a container: its `node` and `edges` markers only mean
+		   something inside it. The panel renders one section at a time, so a
+		   figure that spans a section boundary leaves its markers outside — and
+		   the raw comment syntax would show up in the page. Drop the stray
+		   markers, and drop a figure that ends up with no node at all. */
+		const FIGURE_OPEN_RE = /^\s*<!--\s*figure\b[\s\S]*?-->\s*$/;
+		const FIGURE_CLOSE_RE = /^\s*<!--\s*\/figure\s*-->\s*$/;
+		const NODE_MARK_RE = /<!--\s*node\b[\s\S]*?-->/;
+		const EDGE_MARK_RE = /^\s*<!--\s*edges\s*-->\s*$/;
+
+		function sanitizeFigureLines(lines) {
+			const input = lines || [];
+			const ranges = [];
+			const open = [];
+			for (let i = 0; i < input.length; i += 1) {
+				const line = input[i];
+				if (FIGURE_OPEN_RE.test(line)) {
+					open.push(i);
+					continue;
+				}
+				if (FIGURE_CLOSE_RE.test(line) && open.length) ranges.push([open.pop(), i]);
+			}
+			while (open.length) ranges.push([open.pop(), input.length - 1]);
+			const inside = (at) => ranges.some((range) => at >= range[0] && at <= range[1]);
+			const empty = new Set();
+			for (const range of ranges) {
+				const hasNode = input
+					.slice(range[0], range[1] + 1)
+					.some((line) => NODE_MARK_RE.test(line));
+				if (hasNode) continue;
+				empty.add(range[0]);
+				if (range[1] < input.length) empty.add(range[1]);
+			}
+			const out = [];
+			for (let i = 0; i < input.length; i += 1) {
+				if (empty.has(i)) continue;
+				let line = input[i];
+				if (!inside(i) && NODE_MARK_RE.test(line)) {
+					// Keep the sentence, drop the marker.
+					line = line.replace(NODE_MARK_RE, "").replace(/\s+$/, "");
+					if (!line.trim()) continue;
+				}
+				if (!inside(i) && EDGE_MARK_RE.test(line)) continue;
+				out.push(line);
+			}
+			return out;
+		}
+
 		function stripCustomTags(markdown) {
 			let text = String(markdown || "").replace(/\r\n?/g, "\n");
 
@@ -3510,7 +3558,7 @@ window.__ModuleLoader__.load({
 						}
 						const mapped = blocks.map((block, blockIndex) => ({
 								title: block.title,
-							html: PiMD.render(block.lines.join("\n"), {
+							html: PiMD.render(sanitizeFigureLines(block.lines).join("\n"), {
 								prefix: docPrefix + "-s" + index + "b" + blockIndex,
 								pid: docPrefix + "-s" + index + "b" + blockIndex,
 							}),
